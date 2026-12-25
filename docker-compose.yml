@@ -1,6 +1,6 @@
 services:
   media-downloader:
-    image: your_user/media-downloader:latest
+    image: ghcr.io/blusky0/media-downloader:latest
     container_name: media-downloader
     restart: always
     ports:
