@@ -570,6 +570,11 @@ def _run_subprocess_task(task: Dict[str, Any]) -> Tuple[int, int, str]:
 def _worker_loop() -> None:
     append_log("INFO", "Gallery-DL 串行下载调度器已启动（单任务防风控模式）")
     while True:
+        from app.core.config import is_disk_below_redline
+        below, _, _ = is_disk_below_redline()
+        if below:
+            time.sleep(5.0)
+            continue
         task: Optional[Dict[str, Any]] = None
         with STATE_LOCK:
             if QUEUE_STATE["pending"]:

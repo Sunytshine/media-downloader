@@ -225,6 +225,11 @@ class GenericDownloadManager:
                         self._procs.pop(tid, None)
                 slots = max_c - len(self._running)
                 if slots > 0:
+                    from app.core.config import is_disk_below_redline
+                    below, _, _ = is_disk_below_redline()
+                    if below:
+                        await asyncio.sleep(5.0)
+                        continue
                     for t in fetch_next(slots):
                         tid = int(t["id"])
                         self._canceled.discard(tid)

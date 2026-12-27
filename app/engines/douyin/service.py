@@ -804,6 +804,11 @@ def trigger_subscriptions_sync(reason: str = "定时追更") -> int:
 def _worker_loop() -> None:
     append_log("INFO", "抖音 / TikTok 串行下载队列线程已启动")
     while True:
+        from app.core.config import is_disk_below_redline
+        below, _, _ = is_disk_below_redline()
+        if below:
+            time.sleep(5.0)
+            continue
         task: Optional[Dict[str, Any]] = None
         with STATE_LOCK:
             if QUEUE_STATE["pending"]:

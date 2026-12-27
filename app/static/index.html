@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#0e1219" />
   <title>MediaDownloader · 媒体下载中心</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=20261225" />
@@ -32,6 +32,7 @@
       <button class="nav-tab" data-tab="dy">抖音 / TikTok</button>
       <button class="nav-tab active" data-tab="generic">通用 / 快捷投递</button>
       <button class="nav-tab" data-tab="queue">统一队列 <span id="globalBadge" class="badge">0</span></button>
+      <button class="nav-tab" data-tab="files">文件</button>
       <button class="nav-tab" data-tab="settings">设置</button>
     </nav>
     <div class="disk-pill" id="diskInfo">剩余: --</div>
@@ -78,13 +79,14 @@
       <div id="hcProviderHeader" class="panel-bar hidden">
         <strong id="hcCurTitle"></strong>
         <div class="row-gap">
-          <button id="hcCheckUpdatesBtn" class="btn btn-secondary btn-sm" title="检查当前组件已下载剧集是否有新集">检查追更</button>
+          <div class="row-gap" style="gap:4px;">
+            <select id="hcCheckUpdatesScope" style="padding:4px 6px;font-size:12px;" title="选择追更检查范围">
+              <option value="current">当前组件</option>
+              <option value="all">全部组件</option>
+            </select>
+            <button id="hcCheckUpdatesBtn" class="btn btn-secondary btn-sm" title="检查当前组件已下载剧集是否有新集">检查追更</button>
+          </div>
           <button id="hcForceRefreshBtn" class="btn btn-ghost btn-sm" title="跳过本地缓存强制拉取最新列表">刷新列表</button>
-          <label class="check-label muted" style="font-size:12px;" title="每个组件最多持久化缓存的分类数量（LRU自动淘汰）">
-            缓存上限
-            <input id="hcCacheMaxCats" type="number" min="1" max="50" value="10" style="width:54px;padding:3px 6px;" />
-            类
-          </label>
           <label class="check-label proxy-pill">
             <input type="checkbox" id="hcProxyBox" />
             <span id="hcProxyLabel">使用代理</span>
@@ -104,7 +106,7 @@
           <input id="hcRangeCount" type="number" min="1" max="500" value="20" style="width:68px" />
           <span class="muted">条</span>
           <button id="hcEnqueueCount" class="btn btn-secondary btn-sm">下载前 N 条</button>
-          <button id="hcEnqueueAll" class="btn btn-warn btn-sm">下载全部</button>
+          <button id="hcEnqueueAll" class="btn btn-warn btn-sm" title="按当前分类 / 多选分类 / 整组件扫描预览并批量下载">批量下载</button>
         </div>
       </div>
 
@@ -612,10 +614,44 @@
         <button id="uqRefreshBtn" class="btn btn-ghost btn-sm">刷新</button>
       </div>
       <div class="row-gap">
+        <button id="uqClearQueuedBtn" class="btn btn-warn btn-sm" title="一键急停：清空 Happy Capy 所有排队中的任务（不影响已完成与下载中）">清空排队中</button>
         <button id="uqClearHcBtn" class="btn btn-ghost btn-sm">清理 Happy Capy 已完成</button>
       </div>
     </div>
     <div id="uqList" class="task-list"></div>
+  </section>
+
+  <!-- Tab 4.5: NAS 媒体文件浏览（视频 / 音乐 / PDF / TXT / 电子书） -->
+  <section id="tab-files" class="page container">
+    <div class="panel-bar">
+      <div class="row-gap" style="flex:1;min-width:0;">
+        <select id="mfRootSel" title="选择浏览根目录">
+          <option value="downloads">下载目录</option>
+          <option value="audiobooks">有声书 / 音频</option>
+        </select>
+        <input id="mfSearchKw" type="text" placeholder="筛选当前目录文件名..." style="flex:1;min-width:140px;" />
+        <select id="mfSortSel" title="排序方式">
+          <option value="mtime">最新修改</option>
+          <option value="name">按名称</option>
+          <option value="size">按大小</option>
+        </select>
+      </div>
+      <div class="row-gap">
+        <button id="mfUpBtn" class="btn btn-ghost btn-sm" title="返回上一级目录">↑ 上级</button>
+        <button id="mfRefreshBtn" class="btn btn-secondary btn-sm">刷新</button>
+      </div>
+    </div>
+
+    <div class="category-bar" id="mfFilterBar">
+      <button class="cat-chip active" data-filter="all">全部</button>
+      <button class="cat-chip" data-filter="video">视频</button>
+      <button class="cat-chip" data-filter="audio">音乐 / 音频</button>
+      <button class="cat-chip" data-filter="doc">PDF / TXT / 电子书</button>
+      <button class="cat-chip" data-filter="dir">文件夹</button>
+    </div>
+
+    <div id="mfBreadcrumbs" class="mf-breadcrumbs"></div>
+    <div id="mfList" class="mf-list"></div>
   </section>
 
   <!-- Tab 5: 全局设置 -->
@@ -639,6 +675,9 @@
           </label>
           <label>通用默认子目录
             <input id="setGenSubdir" type="text" placeholder="通用" />
+          </label>
+          <label title="全局生效（Happy Capy / B站 / YouTube / 抖音 / 微博 / X / 播客 / 通用）：剩余空间低于此值时自动暂停派发新下载，0 表示不限制">全局磁盘剩余空间红线 (GB)
+            <input id="setGlobalMinFreeGb" type="number" min="0" max="5000" placeholder="100" />
           </label>
         </div>
         <div class="check-row">
@@ -688,7 +727,7 @@
         <details id="hcSettingsDetails" class="clean-details">
           <summary class="details-head">
             <span class="details-title">Happy Capy 引擎参数</span>
-            <span class="muted details-hint">订阅地址 / 并发 / 目录模板</span>
+            <span class="muted details-hint">订阅地址 / 并发 / 缓存与定时刷新 / 目录模板</span>
           </summary>
           <div class="form-grid" style="margin-top:12px">
             <label style="grid-column:1 / -1">订阅地址 (widgets.json)
@@ -716,6 +755,39 @@
                 <option value="flat">平铺 / 标题.mp4</option>
               </select>
             </label>
+          </div>
+          <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border);">
+            <div class="row-between" style="margin-bottom:10px;flex-wrap:wrap;gap:6px;">
+              <strong>分类缓存与每日定时刷新</strong>
+              <span id="hcCacheStatusText" class="muted" style="font-size:12px;">缓存状态加载中...</span>
+            </div>
+            <div class="form-grid">
+              <label>非置顶刷新前 N 类
+                <input id="hcNonPinnedCats" type="number" min="1" max="50" value="5" />
+              </label>
+              <label>非置顶缓存上限 (类)
+                <input id="hcCacheMaxCats" type="number" min="1" max="50" value="10" />
+              </label>
+              <label>每日自动刷新时间 (0~23 点)
+                <input id="hcDailyRefreshHour" type="number" min="0" max="23" value="4" />
+              </label>
+            </div>
+            <div class="check-row">
+              <label class="check-label check-pill">
+                <input type="checkbox" id="hcDailyRefreshBox" checked />
+                <span>开启每日自动刷新缓存（置顶组件刷新全部分类，非置顶刷新前 N 类）</span>
+              </label>
+            </div>
+            <div class="card-foot">
+              <span id="hcCacheRefreshHint" class="muted">置顶组件在列表中点击 ▲ 变为 ★ 即可加入全类刷新</span>
+              <div class="row-gap">
+                <select id="hcRefreshCacheScope" title="选择缓存刷新范围">
+                  <option value="all">全部（置顶全类 / 其他前N）</option>
+                  <option value="single">当前选中组件全类</option>
+                </select>
+                <button id="hcRefreshCacheBtn" class="btn btn-secondary btn-sm" title="立即按规则刷新缓存">立即刷新缓存</button>
+              </div>
+            </div>
           </div>
         </details>
       </div>
@@ -814,7 +886,206 @@
     </div>
   </div>
 
+  <!-- 整类 / 多类 / 整组件批量扫描与下载弹窗 -->
+  <div id="hcBatchModal" class="modal hidden">
+    <div class="modal-card hs-card">
+      <div class="row-between" style="margin-bottom:8px;">
+        <div>
+          <strong style="font-size:15px;">批量下载（扫描预览）</strong>
+          <span id="hbProviderMeta" class="muted" style="margin-left:8px;"></span>
+        </div>
+        <button id="hbCloseBtn" class="btn btn-secondary btn-sm">关闭</button>
+      </div>
+
+      <div class="row-gap" style="margin-bottom:8px;flex-wrap:wrap;">
+        <select id="hbScopeSel" title="选择扫描范围">
+          <option value="current">当前分类全部</option>
+          <option value="selected">勾选多个分类</option>
+          <option value="all">当前组件全部分类</option>
+        </select>
+        <label class="muted" style="display:inline-flex;align-items:center;gap:4px;font-size:12px;">
+          每类最多翻
+          <input id="hbMaxPages" type="number" min="1" max="100" value="10" style="width:56px;padding:4px 6px;" />
+          页
+        </label>
+        <label class="muted" style="display:inline-flex;align-items:center;gap:4px;font-size:12px;">
+          总上限
+          <input id="hbMaxItems" type="number" min="0" max="5000" value="0" style="width:62px;padding:4px 6px;" />
+          部(0=不限)
+        </label>
+        <label class="muted" style="display:inline-flex;align-items:center;gap:4px;font-size:12px;" title="仅抓取评分 >= 此值的剧集，0 表示不限">
+          最低评分
+          <input id="hbMinRating" type="number" min="0" max="10" step="0.1" value="0" style="width:54px;padding:4px 6px;" />
+        </label>
+        <label class="muted" style="display:inline-flex;align-items:center;gap:4px;font-size:12px;" title="仅抓取集数 >= 此值的剧集，0 表示不限">
+          最少集数
+          <input id="hbMinEps" type="number" min="0" max="5000" value="0" style="width:56px;padding:4px 6px;" />
+        </label>
+        <label class="check-label muted" style="font-size:12px;">
+          <input type="checkbox" id="hbSkipDone" checked /> 跳过已下载
+        </label>
+      </div>
+
+      <div id="hbCatPickerWrap" class="hidden" style="margin-bottom:8px;padding:8px;background:var(--panel-2);border:1px solid var(--border);border-radius:8px;max-height:130px;overflow-y:auto;">
+        <div id="hbCatPicker" class="row-gap" style="flex-wrap:wrap;gap:8px;"></div>
+      </div>
+
+      <div id="hbProgBox" class="progress-banner" style="margin-bottom:8px;">
+        <div id="hbProgText" class="pb-text">点击「1. 扫描预览」查看预计待下载数量（自动跨分类去重）</div>
+        <div class="pb-track"><div id="hbProgFill" class="pb-fill"></div></div>
+      </div>
+
+      <div id="hbSampleList" class="hs-list" style="max-height:180px;"></div>
+
+      <details style="margin-top:6px;border-top:1px solid var(--border);padding-top:6px;">
+        <summary class="muted" style="cursor:pointer;font-size:12px;">分类定时订阅管理（点击展开）</summary>
+        <div id="hbSubsList" class="hs-list" style="max-height:130px;margin-top:6px;"></div>
+      </details>
+
+      <div class="hs-foot">
+        <div class="row-gap" style="flex-wrap:wrap;">
+          <select id="hbMergeMode" style="padding:4px 8px;font-size:12.5px;">
+            <option value="duration" selected>按时长打包</option>
+            <option value="episodes">按集数打包</option>
+            <option value="season">按季打包为一集</option>
+            <option value="none">不打包</option>
+          </select>
+          <label id="hbMergeValWrap" class="muted" style="display:inline-flex;align-items:center;gap:4px;">
+            <input id="hbMergeVal" type="number" min="1" max="5000" value="60" style="width:58px;padding:4px 6px;" />
+            <span id="hbMergeUnit">分钟</span>
+          </label>
+        </div>
+        <div class="row-gap">
+          <button id="hbSaveSubBtn" class="btn btn-ghost btn-sm" title="将当前分类、过滤条件和打包规则存为每 24 小时自动扫描订阅">存为定时订阅</button>
+          <button id="hbScanBtn" class="btn btn-secondary btn-sm">1. 扫描预览</button>
+          <button id="hbEnqueueBtn" class="btn btn-primary btn-sm" disabled>2. 确认加入队列 (0)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 追更检查结果弹窗（有新集更新 / 发现新季或缺季） -->
+  <div id="hcUpdatesModal" class="modal hidden">
+    <div class="modal-card hs-card">
+      <div class="row-between" style="margin-bottom:8px;">
+        <div>
+          <strong style="font-size:15px;">追更检查结果</strong>
+          <span id="huMeta" class="muted" style="margin-left:8px;"></span>
+        </div>
+        <button id="huCloseBtn" class="btn btn-secondary btn-sm">关闭</button>
+      </div>
+      <div id="huBody" class="hs-list"></div>
+      <div class="hs-foot">
+        <div class="row-gap" style="flex-wrap:wrap;">
+          <select id="huMergeMode" style="padding:4px 8px;font-size:12.5px;" title="新季/缺季下载的打包方式">
+            <option value="duration" selected>按时长打包</option>
+            <option value="episodes">按集数打包</option>
+            <option value="season">按季打包为一集</option>
+            <option value="none">不打包</option>
+          </select>
+          <label id="huMergeValWrap" class="muted" style="display:inline-flex;align-items:center;gap:4px;">
+            <input id="huMergeVal" type="number" min="1" max="5000" value="60" style="width:58px;padding:4px 6px;" />
+            <span id="huMergeUnit">分钟</span>
+          </label>
+        </div>
+        <button id="huEnqueueBtn" class="btn btn-primary">一键补下所选 (0)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 多季短剧全季选择与合并打包弹窗 -->
+  <div id="hcSeasonsModal" class="modal hidden">
+    <div class="modal-card hs-card">
+      <div class="row-between" style="margin-bottom:8px;">
+        <div>
+          <strong id="hsTitle" style="font-size:15px;">查看全季</strong>
+          <span id="hsMeta" class="muted" style="margin-left:8px;"></span>
+        </div>
+        <button id="hsCloseBtn" class="btn btn-secondary btn-sm">关闭</button>
+      </div>
+      <div class="row-gap" style="margin-bottom:8px;">
+        <input id="hsSearchKw" type="text" placeholder="主剧名关键词..." style="flex:1;min-width:140px;" />
+        <button id="hsResearchBtn" class="btn btn-ghost btn-sm">重新检索</button>
+      </div>
+      <div class="row-between" style="margin-bottom:8px;">
+        <div class="row-gap">
+          <button id="hsSelectAllBtn" class="btn btn-ghost btn-sm">全选</button>
+          <button id="hsSelectInvBtn" class="btn btn-ghost btn-sm">反选</button>
+          <button id="hsSelectUndoneBtn" class="btn btn-ghost btn-sm">仅未下载</button>
+        </div>
+        <span id="hsSelectedCount" class="muted">已选 0 季</span>
+      </div>
+      <div id="hsList" class="hs-list"></div>
+      <div class="hs-foot">
+        <div class="row-gap" style="flex-wrap:wrap;">
+          <select id="hsMergeMode" style="padding:4px 8px;font-size:12.5px;" title="选择打包方式（严禁跨季；校验通过后自动删原分集）">
+            <option value="duration" selected>按时长打包</option>
+            <option value="episodes">按集数打包</option>
+            <option value="season">按季打包为一集</option>
+            <option value="none">不打包（保留原分集）</option>
+          </select>
+          <label id="hsMergeValWrap" class="muted" style="display:inline-flex;align-items:center;gap:4px;">
+            <input id="hsMergeMin" type="number" min="1" max="5000" value="60" style="width:62px;padding:4px 6px;" />
+            <span id="hsMergeUnit">分钟</span>
+          </label>
+          <span id="hsMergeTip" class="muted" style="font-size:11.5px;">（三重校验后自动删原分集）</span>
+        </div>
+        <div class="row-gap" style="flex-wrap:wrap;">
+          <label class="muted" style="display:inline-flex;align-items:center;gap:4px;font-size:12px;" title="测试或试看用：0 表示下载全集，填 3 表示每季最多只下载前 3 集">
+            下载上限：每季
+            <input id="hsMaxEps" type="number" min="0" max="5000" value="0" style="width:54px;padding:3px 5px;" />
+            集(0=全集)
+          </label>
+          <button id="hsEnqueueBtn" class="btn btn-primary">下载所选季 (0)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 统一媒体播放 / PDF / TXT / 电子书预览弹窗 -->
+  <div id="mediaViewerModal" class="modal hidden">
+    <div class="modal-card mv-card">
+      <div class="row-between mv-head">
+        <div class="mv-title-wrap">
+          <strong id="mvTitle">播放预览</strong>
+          <span id="mvMeta" class="muted"></span>
+        </div>
+        <div class="row-gap">
+          <button id="mvCopyUrlBtn" class="btn btn-ghost btn-sm" title="复制直链供外部播放器使用">复制直链</button>
+          <a id="mvDownloadBtn" class="btn btn-ghost btn-sm" target="_blank" rel="noopener">新窗口 / 下载</a>
+          <button id="mvCloseBtn" class="btn btn-secondary btn-sm">关闭</button>
+        </div>
+      </div>
+
+      <div id="mvStage" class="mv-stage">
+        <video id="mvVideo" class="mv-video hidden" controls playsinline preload="metadata"></video>
+        <div id="mvAudioWrap" class="mv-audio-wrap hidden">
+          <div class="mv-audio-icon">♪</div>
+          <div id="mvAudioName" class="mv-audio-name"></div>
+          <audio id="mvAudio" controls preload="metadata" style="width:100%;"></audio>
+        </div>
+        <iframe id="mvPdf" class="mv-pdf hidden" title="PDF 预览"></iframe>
+        <pre id="mvText" class="mv-text hidden"></pre>
+        <div id="mvFallback" class="mv-fallback hidden"></div>
+      </div>
+
+      <div id="mvPlaylistBar" class="mv-playlist-wrap hidden">
+        <div class="row-between" style="margin-bottom:6px;">
+          <span id="mvPlaylistCount" class="muted">播放列表</span>
+          <div class="row-gap">
+            <label class="check-label muted" style="font-size:12px;">
+              <input type="checkbox" id="mvAutoNextBox" checked /> 自动连播
+            </label>
+            <button id="mvPrevBtn" class="btn btn-ghost btn-sm">上一项</button>
+            <button id="mvNextBtn" class="btn btn-ghost btn-sm">下一项</button>
+          </div>
+        </div>
+        <div id="mvPlaylist" class="mv-playlist"></div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=20261225"></script>
+  <script src="/static/app.js?v=1.2"></script>
 </body>
 </html>

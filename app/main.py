@@ -14,9 +14,10 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from app.core.config import DOWNLOAD_ROOT, load_global_settings, save_global_settings
+from app.core.config import DOWNLOAD_ROOT, is_disk_below_redline, load_global_settings, save_global_settings
 from app.core.cookiecloud import sync_from_cookiecloud
 from app.core.ingest import ingest_text
+from app.core.media_browser import router as media_browser_router
 from app.core.registry import list_engines, register_engine
 from app.engines.douyin import ENGINE as DY_ENGINE
 from app.engines.gallery_dl import ENGINE as GDL_ENGINE
@@ -77,6 +78,7 @@ app = FastAPI(title="Media Downloader 统一媒体下载中心", version=APP_VER
 
 for _eng in list_engines():
     app.include_router(_eng.router)
+app.include_router(media_browser_router)
 
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -101,6 +103,8 @@ class GlobalSettingsUpdate(BaseModel):
     hc_search_concurrency: int | None = None
     hc_search_timeout_sec: int | None = None
     hc_batch_soft_limit: int | None = None
+    hc_min_free_gb: int | None = None
+    global_min_free_gb: int | None = None
     hc_folder_template: str | None = None
     generic_max_concurrent: int | None = None
     generic_default_proxy: bool | None = None
@@ -169,11 +173,14 @@ async def health() -> dict[str, Any]:
     disk = shutil.disk_usage(str(DOWNLOAD_ROOT)) if DOWNLOAD_ROOT.exists() else None
     summaries = [e.get_summary() for e in list_engines() if e.get_summary]
     total_active = sum(int(s.get("active") or 0) for s in summaries)
+    below_redline, _, redline_gb = is_disk_below_redline(DOWNLOAD_ROOT)
     return {
         "ok": True,
         "version": APP_VERSION,
         "download_root": str(DOWNLOAD_ROOT),
         "free_gb": round(disk.free / (1024**3), 1) if disk else 0,
+        "global_min_free_gb": redline_gb,
+        "disk_redline_paused": below_redline,
         "active_total": total_active,
         "engines": summaries,
     }
@@ -202,6 +209,79 @@ async def get_settings() -> dict[str, Any]:
 @app.post("/api/settings")
 async def update_settings(req: GlobalSettingsUpdate) -> dict[str, Any]:
     return save_global_settings(req.model_dump(exclude_none=True))
+
+
+# ---------- 跨设备界面偏好同步（PC ↔ 手机端共享） ----------
+import json as _json
+import threading as _threading
+from app.core.config import MD_CONFIG_DIR as _MD_CONFIG_DIR
+
+_UI_PREFS_PATH = _MD_CONFIG_DIR / "ui_prefs.json"
+_UI_PREFS_LOCK = _threading.Lock()
+
+
+class UiPrefsUpdate(BaseModel):
+    hc_provider_order: list[str] | None = None
+    fields: dict[str, Any] | None = None
+    hc_last: dict[str, Any] | None = None
+
+
+def _read_ui_prefs() -> dict[str, Any]:
+    with _UI_PREFS_LOCK:
+        if _UI_PREFS_PATH.exists():
+            try:
+                data = _json.loads(_UI_PREFS_PATH.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return {
+                        "hc_provider_order": [str(x) for x in (data.get("hc_provider_order") or []) if str(x).strip()],
+                        "fields": dict(data.get("fields") or {}),
+                        "hc_last": dict(data.get("hc_last") or {}),
+                    }
+            except Exception:
+                pass
+        return {"hc_provider_order": [], "fields": {}, "hc_last": {}}
+
+
+def _write_ui_prefs(patch: dict[str, Any]) -> dict[str, Any]:
+    with _UI_PREFS_LOCK:
+        cur = {"hc_provider_order": [], "fields": {}, "hc_last": {}}
+        if _UI_PREFS_PATH.exists():
+            try:
+                raw = _json.loads(_UI_PREFS_PATH.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    cur["hc_provider_order"] = [str(x) for x in (raw.get("hc_provider_order") or []) if str(x).strip()]
+                    cur["fields"] = dict(raw.get("fields") or {})
+                    cur["hc_last"] = dict(raw.get("hc_last") or {})
+            except Exception:
+                pass
+        if patch.get("hc_provider_order") is not None:
+            seen: set[str] = set()
+            clean_order: list[str] = []
+            for x in patch["hc_provider_order"]:
+                s = str(x or "").strip()
+                if s and s not in seen:
+                    seen.add(s)
+                    clean_order.append(s)
+            cur["hc_provider_order"] = clean_order
+        if isinstance(patch.get("fields"), dict):
+            cur["fields"].update(patch["fields"])
+        if isinstance(patch.get("hc_last"), dict):
+            cur["hc_last"].update(patch["hc_last"])
+        _MD_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = _UI_PREFS_PATH.with_suffix(".json.tmp")
+        tmp.write_text(_json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(_UI_PREFS_PATH)
+        return cur
+
+
+@app.get("/api/ui-prefs")
+async def get_ui_prefs() -> dict[str, Any]:
+    return _read_ui_prefs()
+
+
+@app.post("/api/ui-prefs")
+async def update_ui_prefs(req: UiPrefsUpdate) -> dict[str, Any]:
+    return _write_ui_prefs(req.model_dump(exclude_none=True))
 
 
 @app.post("/api/cookiecloud/sync")

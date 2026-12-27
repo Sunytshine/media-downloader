@@ -25,6 +25,7 @@ _TO_GLOBAL = {
     "search_concurrency": "hc_search_concurrency",
     "search_timeout_sec": "hc_search_timeout_sec",
     "batch_soft_limit": "hc_batch_soft_limit",
+    "min_free_gb": "hc_min_free_gb",
     "folder_template": "hc_folder_template",
 }
 

@@ -296,16 +296,38 @@ def _parse_huangguo_cards(
         if not title:
             continue
 
-        # 提取集数/角标信息（如 hg-drama-card__episode）
+        # 提取集数/角标信息：优先卡片自身 <a> 内部，其次截断到下一张卡片边界前查找，避免串卡
         remark = ""
-        ep_m = re.search(
+        ep_pat = re.compile(
             r'class=["\'][^"\']*hg-drama-card__episode[^"\']*["\'][^>]*>([\s\S]*?)</span>',
-            raw_html[m.end():m.end() + 900],
             re.IGNORECASE,
         )
+        ep_text_pat = re.compile(r"(?:更新至|全|共|已更新至|完结)?\s*\d{1,4}\s*集(?:全|完)?")
+        ep_m = ep_pat.search(inner)
+        if not ep_m:
+            # 限制在当前卡片尾部边界内（遇到下一个 href="/video/" 或 </article> 即停止，防串到相邻卡片）
+            tail = raw_html[m.end():m.end() + 600]
+            stop_m = re.search(r'<a\b[^>]*href=["\'][^"\']*/video/|</article>', tail, re.IGNORECASE)
+            if stop_m:
+                tail = tail[:stop_m.start()]
+            ep_m = ep_pat.search(tail)
         if ep_m:
             remark = html_lib.unescape(_TAG_RE.sub(" ", ep_m.group(1)))
             remark = re.sub(r"\s+", " ", remark).strip()[:40]
+        if not remark:
+            inner_txt = re.sub(r"\s+", " ", html_lib.unescape(_TAG_RE.sub(" ", inner))).strip()
+            tm_ep = ep_text_pat.search(inner_txt)
+            if tm_ep:
+                remark = tm_ep.group(0).strip()[:40]
+        if not remark:
+            tail = raw_html[m.end():m.end() + 600]
+            stop_m = re.search(r'<a\b[^>]*href=["\'][^"\']*/video/|</article>', tail, re.IGNORECASE)
+            if stop_m:
+                tail = tail[:stop_m.start()]
+            tail_txt = re.sub(r"\s+", " ", html_lib.unescape(_TAG_RE.sub(" ", tail))).strip()
+            tm_ep = ep_text_pat.search(tail_txt)
+            if tm_ep:
+                remark = tm_ep.group(0).strip()[:40]
 
         prev = by_id.get(vid)
         # 优先保留带封面、标题更完整的卡片（跳过纯热搜文字链接）

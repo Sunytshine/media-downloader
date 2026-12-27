@@ -13,6 +13,7 @@ from .client import HappyCapyClient
 from .config import DOWNLOAD_DIR, load_settings, save_settings
 from .db import (
     clear_finished_tasks,
+    clear_queued_tasks,
     delete_task,
     enqueue_task,
     get_active_keys,
@@ -57,6 +58,19 @@ class BatchEnqueueItem(BaseModel):
     poster_url: str = ""
     episode_index: int = 1
     force: bool = False
+    merge_enabled: bool = False
+    merge_minutes: int = 60
+    merge_mode: str = "duration"  # duration | episodes | season
+    merge_value: int = 60
+    max_episodes: int = 0
+
+
+class ManualMergeRequest(BaseModel):
+    dir_path: str
+    target_minutes: int = 60
+    merge_mode: str = "duration"
+    merge_value: int | None = None
+    auto_delete_sources: bool = True
 
 
 class EnqueueRequest(BaseModel):
@@ -197,19 +211,140 @@ def _annotate_item_status(
         # 顺便把最新 remark 集数回写数据库
         update_latest_ep_count(key[0], key[1], remark_eps)
     it["downloaded"] = downloaded
+    it["file_path"] = str(rec.get("file_path") or "") if rec else ""
     it["active"] = key in active_keys
     it["downloaded_ep_count"] = dl_eps
     it["latest_ep_count"] = latest_eps
     it["has_update"] = bool(downloaded and dl_eps > 0 and latest_eps > dl_eps)
+    from .seasons import parse_season_info
+    it["season_info"] = parse_season_info(str(it.get("title") or ""))
 
 
 class CacheConfigRequest(BaseModel):
     max_cats_per_provider: int | None = None
     ttl_seconds: int | None = None
+    non_pinned_refresh_cats: int | None = None
+    daily_refresh_enabled: bool | None = None
+    daily_refresh_hour: int | None = None
+    pinned_providers: list[str] | None = None
+
+
+class CacheRefreshRequest(BaseModel):
+    scope: str = "all"  # "all" | "single"
+    provider_id: str = ""
 
 
 class CheckUpdatesRequest(BaseModel):
     provider_id: str = ""
+    check_seasons: bool = True
+
+
+class IgnoreSeasonRequest(BaseModel):
+    provider_id: str
+    item_id: str
+    ignore: bool = True
+
+
+def _ignored_seasons_path():
+    from .config import CONFIG_DIR
+    return CONFIG_DIR / "ignored_seasons.json"
+
+
+def _load_ignored_seasons() -> set[str]:
+    p = _ignored_seasons_path()
+    if not p.exists():
+        return set()
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(raw, list):
+            return {str(x) for x in raw if x}
+    except Exception:
+        pass
+    return set()
+
+
+def _save_ignored_seasons(keys: set[str]) -> None:
+    p = _ignored_seasons_path()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(sorted(keys), ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+async def _find_series_seasons_core(
+    client: HappyCapyClient,
+    provider_id: str,
+    ptitle: str,
+    title: str,
+    keyword: str = "",
+    proxy_url: str | None = None,
+) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
+    """公共逻辑：按主剧名 + 去语气词 + 翻页精确检索同系列全部季并去重排序。"""
+    import re as _sre
+    from .seasons import matches_series_base, parse_season_info
+
+    sinfo = parse_season_info(title)
+    kw = (keyword or "").strip() or sinfo["base_title"] or title.strip()
+    if not kw:
+        return "", sinfo, []
+
+    by_id: dict[str, dict[str, Any]] = {}
+    search_kws = [kw]
+    if not keyword:
+        stripped_particle = _sre.sub(r"[啊呀呢吧啦嘛哦哇]+$", "", kw).strip()
+        if stripped_particle and len(stripped_particle) >= 2 and stripped_particle not in search_kws:
+            search_kws.append(stripped_particle)
+        if sinfo["short_keyword"] and sinfo["short_keyword"] not in search_kws:
+            search_kws.append(sinfo["short_keyword"])
+
+    for q_kw in search_kws:
+        for pg in (1, 2):
+            res = await client.search_one(
+                provider_id, ptitle, q_kw, page=pg, timeout=12.0, proxy_url=proxy_url
+            )
+            page_items = res.get("items") or []
+            added_this_page = 0
+            for it in page_items:
+                iid = str(it.get("item_id") or "")
+                if not iid:
+                    continue
+                cand_title = str(it.get("title") or "")
+                if not matches_series_base(
+                    cand_title,
+                    search_kws[1] if len(search_kws) > 1 else kw,
+                    sinfo["short_keyword"] if not keyword else "",
+                ):
+                    continue
+                if iid in by_id:
+                    prev_t = str(by_id[iid].get("title") or "")
+                    if len(cand_title) > len(prev_t):
+                        by_id[iid]["title"] = cand_title
+                    continue
+                by_id[iid] = it
+                added_this_page += 1
+            if not page_items or added_this_page == 0:
+                break
+        found_nums = sorted(
+            n for n in (parse_season_info(str(v.get("title") or "")).get("season_num", 0) for v in by_id.values()) if n > 0
+        )
+        if found_nums and found_nums[0] == 1 and len(found_nums) >= found_nums[-1]:
+            break
+
+    items = list(by_id.values())
+    done_map = get_downloaded_map(provider_id)
+    active_keys = get_active_keys()
+    for it in items:
+        _annotate_item_status(it, done_map, active_keys)
+
+    items.sort(
+        key=lambda x: (
+            0 if (x.get("season_info") or {}).get("is_multi_season") else 1,
+            int((x.get("season_info") or {}).get("season_num") or 999),
+            str(x.get("title") or ""),
+        )
+    )
+    return kw, sinfo, items
 
 
 @router.get("/cache/config")
@@ -221,7 +356,26 @@ async def get_hc_cache_config() -> dict[str, Any]:
 @router.post("/cache/config")
 async def update_hc_cache_config(req: CacheConfigRequest) -> dict[str, Any]:
     from .browse_cache import set_cache_config
-    return set_cache_config(req.max_cats_per_provider, req.ttl_seconds)
+    return set_cache_config(
+        max_cats_per_provider=req.max_cats_per_provider,
+        ttl_seconds=req.ttl_seconds,
+        non_pinned_refresh_cats=req.non_pinned_refresh_cats,
+        daily_refresh_enabled=req.daily_refresh_enabled,
+        daily_refresh_hour=req.daily_refresh_hour,
+        pinned_providers=req.pinned_providers,
+    )
+
+
+@router.post("/cache/refresh")
+async def trigger_hc_cache_refresh(req: CacheRefreshRequest) -> dict[str, Any]:
+    from .cache_refresher import start_refresh
+    return start_refresh(scope=req.scope, provider_id=req.provider_id)
+
+
+@router.get("/cache/refresh/status")
+async def get_hc_cache_refresh_status() -> dict[str, Any]:
+    from .cache_refresher import get_refresh_status
+    return get_refresh_status()
 
 
 @router.post("/cache/clear")
@@ -230,14 +384,36 @@ async def clear_hc_cache(provider_id: str = Query("")) -> dict[str, Any]:
     return clear_browse_cache(provider_id)
 
 
+@router.get("/updates/ignored")
+async def get_ignored_seasons() -> dict[str, Any]:
+    return {"ignored": sorted(_load_ignored_seasons())}
+
+
+@router.post("/updates/ignore")
+async def set_ignore_season(req: IgnoreSeasonRequest) -> dict[str, Any]:
+    key = f"{req.provider_id}::{req.item_id}"
+    keys = _load_ignored_seasons()
+    if req.ignore:
+        keys.add(key)
+    else:
+        keys.discard(key)
+    _save_ignored_seasons(keys)
+    return {"ok": True, "key": key, "ignored": req.ignore, "total": len(keys)}
+
+
 @router.post("/updates/check")
 async def check_downloaded_updates(req: CheckUpdatesRequest) -> dict[str, Any]:
-    """方案二：低并发巡检已下载的多集资源是否有新集更新并记录至数据库。"""
+    """低并发巡检已下载剧集的新集更新，并按系列去重检查新季/缺季。"""
     from .extras import huangguo_get_episode_count
+    from .seasons import parse_season_info
+
     pid_filter = (req.provider_id or "").strip() or None
-    targets = list_downloaded_items(pid_filter)
-    # 最多巡检前 30 部，避免一次请求触发过多后端 Worker
-    targets = targets[:30]
+    all_targets = list_downloaded_items(pid_filter)
+    total = len(all_targets)
+    limit = 30 if pid_filter else 100
+    targets = all_targets[:limit]
+    provider_count = len({str(t.get("provider_id") or "") for t in targets if t.get("provider_id")})
+    providers_map = {p["id"]: p for p in load_providers()}
     settings = load_settings()
     client = HappyCapyClient(settings["widgets_url"])
     sem = asyncio.Semaphore(3)
@@ -266,19 +442,127 @@ async def check_downloaded_updates(req: CheckUpdatesRequest) -> dict[str, Any]:
                     if dl_eps > 0 and remote_eps > dl_eps:
                         updated_items.append({
                             "provider_id": pid,
+                            "provider_title": (providers_map.get(pid) or {}).get("title") or pid,
                             "item_id": iid,
                             "title": item.get("title") or iid,
                             "downloaded_ep_count": dl_eps,
                             "latest_ep_count": remote_eps,
+                            "category_title": "推荐 最新",
                         })
             except Exception:
                 pass
 
     await asyncio.gather(*[_check_one(t) for t in targets])
+
+    # 第二步：按 (provider_id, canonical_base) 去重巡检新季 / 缺季
+    missing_seasons: list[dict[str, Any]] = []
+    checked_series = 0
+    if req.check_seasons:
+        series_groups: dict[tuple[str, str], dict[str, Any]] = {}
+        for item in all_targets:
+            pid = str(item.get("provider_id") or "")
+            if pid == "huangguo_ai":
+                continue  # 黄果短剧通常为单季独立条，暂不做多季搜索
+            sinfo = parse_season_info(str(item.get("title") or ""))
+            if not sinfo.get("is_multi_season"):
+                continue
+            canon = str(sinfo.get("canonical_base") or sinfo.get("base_title") or "").strip()
+            if not canon:
+                continue
+            gkey = (pid, canon)
+            grp = series_groups.setdefault(gkey, {
+                "provider_id": pid,
+                "canonical_base": canon,
+                "sample_title": str(item.get("title") or ""),
+                "downloaded_ids": set(),
+                "downloaded_nums": [],
+            })
+            grp["downloaded_ids"].add(str(item.get("item_id") or ""))
+            snum = int(sinfo.get("season_num") or 0)
+            if snum > 0:
+                grp["downloaded_nums"].append(snum)
+
+        ignored_keys = _load_ignored_seasons()
+        active_keys = get_active_keys()
+        s_list = list(series_groups.values())[:20]
+        checked_series = len(s_list)
+        s_sem = asyncio.Semaphore(2)
+
+        async def _check_series(grp: dict[str, Any]) -> None:
+            pid = grp["provider_id"]
+            pinfo = providers_map.get(pid)
+            ptitle = pinfo["title"] if pinfo else pid
+            use_proxy = get_provider_proxy(pid)
+            proxy_url = str(settings.get("proxy_url") or "") if use_proxy else None
+            max_dl_num = max(grp["downloaded_nums"]) if grp["downloaded_nums"] else 0
+            async with s_sem:
+                try:
+                    _, _, found = await _find_series_seasons_core(
+                        client, pid, ptitle, grp["sample_title"], "", proxy_url=proxy_url
+                    )
+                    for it in found:
+                        iid = str(it.get("item_id") or "")
+                        if not iid or iid in grp["downloaded_ids"]:
+                            continue
+                        if (pid, iid) in active_keys:
+                            continue
+                        if f"{pid}::{iid}" in ignored_keys:
+                            continue
+                        if it.get("downloaded"):
+                            continue
+                        si = it.get("season_info") or {}
+                        sn = int(si.get("season_num") or 0)
+                        # 若搜索结果未带季号，回查一次详情页真实标题再做精确甄别，避免衍生剧/重名剧误报为缺季
+                        if sn == 0:
+                            try:
+                                from .seasons import matches_series_base, parse_season_info as _psi
+                                detail = await client.get_detail(pid, iid)
+                                real_title = str(detail.get("title") or "").strip()
+                                if real_title:
+                                    it["title"] = real_title
+                                    si = _psi(real_title)
+                                    it["season_info"] = si
+                                    sn = int(si.get("season_num") or 0)
+                                    if not matches_series_base(real_title, grp["canonical_base"], ""):
+                                        continue
+                            except Exception:
+                                pass
+                        kind = "new_season" if (max_dl_num > 0 and sn > max_dl_num) else "missing_season"
+                        missing_seasons.append({
+                            **it,
+                            "provider_id": pid,
+                            "provider_title": ptitle,
+                            "canonical_base": grp["canonical_base"],
+                            "missing_kind": kind,
+                            "downloaded_max_season": max_dl_num,
+                        })
+                except Exception:
+                    pass
+
+        if s_list:
+            await asyncio.gather(*[_check_series(g) for g in s_list])
+
+        missing_seasons.sort(
+            key=lambda x: (
+                0 if x.get("missing_kind") == "new_season" else 1,
+                str(x.get("canonical_base") or ""),
+                int((x.get("season_info") or {}).get("season_num") or 999),
+            )
+        )
+
+    new_season_count = sum(1 for x in missing_seasons if x.get("missing_kind") == "new_season")
+    missing_season_count = sum(1 for x in missing_seasons if x.get("missing_kind") != "new_season")
     return {
+        "scope": "single" if pid_filter else "all",
+        "provider_count": provider_count,
+        "total": total,
         "checked": len(targets),
         "updated_count": len(updated_items),
         "updated_items": updated_items,
+        "checked_series": checked_series,
+        "new_season_count": new_season_count,
+        "missing_season_count": missing_season_count,
+        "missing_seasons": missing_seasons,
     }
 
 
@@ -368,6 +652,55 @@ async def search_stream(req: SearchRequest) -> StreamingResponse:
                 yield line
 
     return StreamingResponse(gen(), media_type="application/x-ndjson")
+
+
+@router.get("/seasons")
+async def search_series_seasons(
+    provider_id: str = Query(...),
+    title: str = Query(""),
+    keyword: str = Query(""),
+) -> dict[str, Any]:
+    """根据当前剧名或自定义关键词检索同组件内的所有季，按季号升序去重返回。"""
+    settings = load_settings()
+    providers = {p["id"]: p for p in load_providers()}
+    pinfo = providers.get(provider_id)
+    ptitle = pinfo["title"] if pinfo else provider_id
+    use_proxy = get_provider_proxy(provider_id)
+    proxy_url = str(settings.get("proxy_url") or "") if use_proxy else None
+    client = HappyCapyClient(settings["widgets_url"])
+    kw, sinfo, items = await _find_series_seasons_core(
+        client, provider_id, ptitle, title, keyword, proxy_url=proxy_url
+    )
+    return {
+        "keyword": kw,
+        "base_title": sinfo["base_title"] or kw,
+        "short_keyword": sinfo["short_keyword"],
+        "seasons": items,
+    }
+
+
+@router.post("/seasons/merge")
+async def manual_merge_season(req: ManualMergeRequest) -> dict[str, Any]:
+    """手动触发单个季目录按时长无损合并（严格白名单校验，禁止跨目录操作）。"""
+    from pathlib import Path
+    from .merger import merge_season_dir
+    target = Path(req.dir_path).resolve()
+    base = DOWNLOAD_DIR.resolve()
+    try:
+        target.relative_to(base)
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail="禁止操作下载目录以外的路径") from exc
+    if not target.is_dir():
+        raise HTTPException(status_code=404, detail="目标季目录不存在")
+    return await asyncio.to_thread(
+        merge_season_dir,
+        target,
+        max(1, min(int(req.target_minutes or 60), 360)),
+        bool(req.auto_delete_sources),
+        600.0,
+        req.merge_mode,
+        req.merge_value,
+    )
 
 
 @router.post("/tasks/enqueue")
@@ -494,17 +827,150 @@ async def remove_task(task_id: int) -> dict[str, Any]:
     return {"ok": True}
 
 
+class BatchScanRequest(BaseModel):
+    provider_id: str
+    scope: str = "current"  # current | selected | all
+    category_ids: list[str] = Field(default_factory=list)
+    max_pages_per_cat: int = 10
+    max_items: int = 0
+    skip_downloaded: bool = True
+    min_rating: float = 0.0
+    min_episodes: int = 0
+
+
+class CatSubRequest(BaseModel):
+    id: str = ""
+    provider_id: str
+    provider_title: str = ""
+    category_id: str = "__home__"
+    category_title: str = ""
+    interval_hours: int = 24
+    max_pages: int = 3
+    min_rating: float = 0.0
+    min_episodes: int = 0
+    merge_mode: str = "duration"
+    merge_value: int = 60
+    enabled: bool = True
+
+
+class BatchConfirmEnqueueRequest(BaseModel):
+    merge_enabled: bool = True
+    merge_mode: str = "duration"
+    merge_value: int = 60
+    max_episodes: int = 0
+
+
+@router.post("/batch/scan")
+async def start_batch_scan(req: BatchScanRequest) -> dict[str, Any]:
+    from .batch_scan import start_scan
+    return start_scan(
+        provider_id=req.provider_id,
+        scope=req.scope,
+        category_ids=req.category_ids,
+        max_pages_per_cat=req.max_pages_per_cat,
+        max_items=req.max_items,
+        skip_downloaded=req.skip_downloaded,
+        min_rating=req.min_rating,
+        min_episodes=req.min_episodes,
+    )
+
+
+@router.get("/batch/status")
+async def get_batch_scan_status(sample: bool = Query(False)) -> dict[str, Any]:
+    from .batch_scan import get_scan_status
+    return get_scan_status(include_sample=sample)
+
+
+@router.post("/batch/cancel")
+async def cancel_batch_scan() -> dict[str, Any]:
+    from .batch_scan import cancel_scan
+    return cancel_scan()
+
+
+@router.post("/batch/enqueue")
+async def confirm_batch_enqueue(req: BatchConfirmEnqueueRequest) -> dict[str, Any]:
+    from .batch_scan import clear_scan_result, get_ready_items
+    items = get_ready_items()
+    if not items:
+        return {"enqueued": 0, "requeued": 0, "skipped": 0}
+    mode = req.merge_mode if req.merge_mode in ("duration", "episodes", "season") else "duration"
+    val = max(1, min(int(req.merge_value or 60), 5000))
+    enqueued = requeued = skipped = 0
+    for it in items:
+        payload = {
+            **it,
+            "force": False,
+            "merge_enabled": bool(req.merge_enabled),
+            "merge_mode": mode,
+            "merge_value": val,
+            "merge_minutes": val if mode == "duration" else 60,
+            "max_episodes": max(0, int(req.max_episodes or 0)),
+        }
+        _, reason = enqueue_task(payload)
+        if reason == "enqueued":
+            enqueued += 1
+        elif reason == "requeued":
+            requeued += 1
+        else:
+            skipped += 1
+    clear_scan_result()
+    return {"enqueued": enqueued, "requeued": requeued, "skipped": skipped}
+
+
+@router.get("/batch/subs")
+async def get_hc_cat_subs() -> dict[str, Any]:
+    from .cat_subs import list_cat_subs
+    return {"subs": list_cat_subs()}
+
+
+@router.post("/batch/subs")
+async def save_hc_cat_sub(req: CatSubRequest) -> dict[str, Any]:
+    from .cat_subs import upsert_cat_sub
+    try:
+        return {"ok": True, "sub": upsert_cat_sub(req.model_dump())}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/batch/subs/{sub_id}")
+async def remove_hc_cat_sub(sub_id: str) -> dict[str, Any]:
+    from .cat_subs import delete_cat_sub
+    ok = delete_cat_sub(sub_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="订阅不存在")
+    return {"ok": True}
+
+
+@router.post("/batch/subs/{sub_id}/run")
+async def run_hc_cat_sub_now(sub_id: str) -> dict[str, Any]:
+    from .cat_subs import run_cat_sub
+    return await run_cat_sub(sub_id)
+
+
 @router.post("/tasks/clear_finished")
 async def clear_finished() -> dict[str, Any]:
     return {"removed": clear_finished_tasks()}
 
 
+@router.post("/tasks/clear_queued")
+async def clear_queued() -> dict[str, Any]:
+    return {"removed": clear_queued_tasks()}
+
+
 def startup() -> None:
+    from .cache_refresher import start_scheduler
+    from .cat_subs import start_cat_subs_scheduler
     init_db()
     dl_manager.start()
+    start_scheduler()
+    start_cat_subs_scheduler()
 
 
 async def shutdown() -> None:
+    from .cache_refresher import stop_scheduler
+    from .cat_subs import stop_cat_subs_scheduler
+    await stop_scheduler()
+    await stop_cat_subs_scheduler()
     await dl_manager.stop()
 
 

@@ -101,6 +101,16 @@ def init_db() -> None:
             ):
                 if col_name not in cols:
                     conn.execute(f"ALTER TABLE downloaded_items ADD COLUMN {col_name} {col_def}")
+            t_cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+            for col_name, col_def in (
+                ("merge_enabled", "INTEGER DEFAULT 0"),
+                ("merge_minutes", "INTEGER DEFAULT 60"),
+                ("merge_mode", "TEXT DEFAULT 'duration'"),
+                ("merge_value", "INTEGER DEFAULT 60"),
+                ("max_episodes", "INTEGER DEFAULT 0"),
+            ):
+                if col_name not in t_cols:
+                    conn.execute(f"ALTER TABLE tasks ADD COLUMN {col_name} {col_def}")
             conn.commit()
         finally:
             conn.close()
@@ -276,6 +286,15 @@ def count_local_episodes(file_path: str) -> int:
         if not fp.exists():
             return 0
         if fp.is_dir():
+            manifest = fp / ".merge_manifest.json"
+            if manifest.is_file():
+                try:
+                    m_data = json.loads(manifest.read_text(encoding="utf-8"))
+                    orig = int(m_data.get("original_ep_count") or 0)
+                    if orig > 0:
+                        return orig
+                except Exception:
+                    pass
             return sum(
                 1 for f in fp.iterdir()
                 if f.is_file() and f.suffix.lower() in (".mp4", ".mkv", ".ts", ".mov", ".webm") and f.stat().st_size > 4096
@@ -424,12 +443,17 @@ def enqueue_task(item: dict[str, Any]) -> tuple[int | None, str]:
                     """
                     UPDATE tasks
                     SET status='queued', progress=0, speed='', error_msg='', log_tail='',
-                        title=?, category_title=?, updated_at=?
+                        title=?, category_title=?, merge_enabled=?, merge_minutes=?, merge_mode=?, merge_value=?, max_episodes=?, updated_at=?
                     WHERE id=?
                     """,
                     (
                         item.get("title", ""),
                         item.get("category_title", ""),
+                        1 if item.get("merge_enabled") else 0,
+                        max(1, min(int(item.get("merge_minutes") or 60), 360)),
+                        str(item.get("merge_mode") or "duration"),
+                        max(1, min(int(item.get("merge_value") or item.get("merge_minutes") or 60), 5000)),
+                        max(0, int(item.get("max_episodes") or 0)),
                         now,
                         existing["id"],
                     ),
@@ -441,8 +465,9 @@ def enqueue_task(item: dict[str, Any]) -> tuple[int | None, str]:
                 """
                 INSERT INTO tasks
                 (provider_id, provider_title, item_id, title, category_title, poster_url,
-                 episode_index, episode_title, status, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)
+                 episode_index, episode_title, merge_enabled, merge_minutes, merge_mode, merge_value, max_episodes,
+                 status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)
                 """,
                 (
                     provider_id,
@@ -453,6 +478,11 @@ def enqueue_task(item: dict[str, Any]) -> tuple[int | None, str]:
                     item.get("poster_url", ""),
                     episode_index,
                     item.get("episode_title", ""),
+                    1 if item.get("merge_enabled") else 0,
+                    max(1, min(int(item.get("merge_minutes") or 60), 360)),
+                    str(item.get("merge_mode") or "duration"),
+                    max(1, min(int(item.get("merge_value") or item.get("merge_minutes") or 60), 5000)),
+                    max(0, int(item.get("max_episodes") or 0)),
                     now,
                     now,
                 ),
@@ -572,6 +602,18 @@ def clear_finished_tasks() -> int:
             cur = conn.execute(
                 "DELETE FROM tasks WHERE status IN ('completed', 'canceled')"
             )
+            conn.commit()
+            return int(cur.rowcount)
+        finally:
+            conn.close()
+
+
+def clear_queued_tasks() -> int:
+    """一键清空所有排队中（queued）任务，不影响已完成或正在下载的任务。"""
+    with _LOCK:
+        conn = _connect()
+        try:
+            cur = conn.execute("DELETE FROM tasks WHERE status = 'queued'")
             conn.commit()
             return int(cur.rowcount)
         finally:

@@ -170,6 +170,12 @@ class DownloadManager:
 
                 slots = max_conc - len(self._running)
                 if slots > 0:
+                    # 全局磁盘剩余空间红线保护（默认 100 GB，0 表示不限制）
+                    from app.core.config import is_disk_below_redline
+                    below, _, _ = is_disk_below_redline(DOWNLOAD_DIR)
+                    if below:
+                        await asyncio.sleep(5.0)
+                        continue
                     queued = fetch_next_queued(slots)
                     for task in queued:
                         tid = int(task["id"])
@@ -319,6 +325,13 @@ class DownloadManager:
             )
             out_dir.mkdir(parents=True, exist_ok=True)
             show_name = sanitize_name(title, 100)
+            max_eps_limit = max(0, int(task.get("max_episodes") or 0))
+            merge_enabled = bool(task.get("merge_enabled"))
+            merge_minutes = max(1, min(int(task.get("merge_minutes") or 60), 360))
+            merge_mode = str(task.get("merge_mode") or "duration").strip().lower()
+            if merge_mode not in ("duration", "episodes", "season"):
+                merge_mode = "duration"
+            merge_value = max(1, min(int(task.get("merge_value") or merge_minutes), 5000))
 
             # 1) 黄果短剧：先从详情页获取真实集数，再逐集解析（单集失败自动重试 1 次）
             if provider_id == "huangguo_ai":
@@ -331,6 +344,8 @@ class DownloadManager:
                     client.base_url, item_id, proxy_url=proxy_url or None
                 )
                 max_ep = expected_total if expected_total > 0 else 200
+                if max_eps_limit > 0:
+                    max_ep = min(max_ep, max_eps_limit)
                 for ep_idx in range(1, max_ep + 1):
                     if tid in self._canceled:
                         return
@@ -366,6 +381,8 @@ class DownloadManager:
             else:
                 # 2) 标准后端组件：直接读取 seasons[].episodes[] 全部分集
                 episodes = await client.get_all_episodes(provider_id, item_id)
+                if max_eps_limit > 0:
+                    episodes = episodes[:max_eps_limit]
 
             if not episodes:
                 raise RuntimeError("未解析到任何可播放分集")
@@ -406,12 +423,18 @@ class DownloadManager:
                 )
                 return
 
-            # 多集模式：仅同一 (provider_id, item_id) 复用原剧集目录；不同 ID 重名用 (2)
+            # 多集模式：多季短剧自动归档至 `主剧名/Season XX/`（绝不跨季混放）
+            from .seasons import parse_season_info
+            sinfo = parse_season_info(title)
             done_rec = get_downloaded_record(provider_id, item_id)
             if done_rec and Path(str(done_rec.get("file_path") or "")).is_dir():
                 series_dir = Path(str(done_rec["file_path"]))
             elif task.get("file_path") and Path(str(task["file_path"])).is_dir():
                 series_dir = Path(str(task["file_path"]))
+            elif sinfo["is_multi_season"]:
+                folder_base = sinfo.get("canonical_base") or sinfo["base_title"]
+                base_dir = out_dir / sanitize_name(folder_base, 80)
+                series_dir = base_dir / sinfo["season_folder"]
             else:
                 series_dir = unique_dir_path(out_dir, show_name)
             series_dir.mkdir(parents=True, exist_ok=True)
@@ -426,11 +449,12 @@ class DownloadManager:
                 speed=f"共 {total_eps} 集，开始逐集下载",
                 file_path=str(series_dir),
             )
+            pad_w = 3 if total_eps >= 100 else 2
             for idx, ep in enumerate(episodes, 1):
                 if tid in self._canceled:
                     return
                 ep_num = int(ep.get("episode_number") or idx)
-                ep_name = f"E{ep_num:02d}"
+                ep_name = f"E{ep_num:0{pad_w}d}"
                 ep_label = f"[{idx}/{total_eps}集] "
                 existing = series_dir / f"{ep_name}.mp4"
                 if existing.exists() and existing.stat().st_size > 4096:
@@ -477,17 +501,57 @@ class DownloadManager:
                     error_msg=f"部分集下载失败（重试将自动跳过已下载集）: {failed_eps[:20]}",
                 )
             else:
+                merge_note = ""
+                if merge_enabled and ok_cnt >= 2:
+                    from .merger import merge_season_dir
+                    mode_desc = (
+                        "整季合一"
+                        if merge_mode == "season"
+                        else (f"按 {merge_value} 集" if merge_mode == "episodes" else f"按 {merge_value} 分钟")
+                    )
+                    update_task(
+                        tid,
+                        status="downloading",
+                        progress=99,
+                        speed=f"正在无损{mode_desc}合并并三重校验...",
+                    )
+                    m_res = await asyncio.to_thread(
+                        merge_season_dir,
+                        series_dir,
+                        merge_minutes,
+                        True,
+                        600.0,
+                        merge_mode,
+                        merge_value,
+                    )
+                    mg = m_res.get("merged_groups") or []
+                    fg = m_res.get("failed_groups") or []
+                    dl_cnt = len(m_res.get("deleted_files") or [])
+                    if mg:
+                        merge_note = f"，已合并 {len(mg)} 卷（删原 {dl_cnt} 集）"
+                    if fg:
+                        merge_note += f"，{len(fg)} 卷校验未过已保留原分集"
+                    # 更新合并后实际目录大小
+                    try:
+                        total_size = sum(
+                            f.stat().st_size for f in series_dir.iterdir()
+                            if f.is_file() and f.suffix.lower() in (".mp4", ".mkv", ".mov")
+                        )
+                    except OSError:
+                        pass
+
                 link_note = ""
                 if is_from_search(category_title):
                     lp = create_search_hardlink(series_dir, extract_search_keyword(category_title), show_name)
                     if lp:
                         link_note = "，已硬链接至搜索目录"
+                # 即使原分集已校验删除，也保留原始下载集数供追更比对
                 mark_downloaded(provider_id, item_id, title, str(series_dir), total_size, episode_count=ok_cnt)
                 update_task(
                     tid,
                     status="completed",
                     progress=100,
-                    speed=f"全部完成（共 {total_eps} 集，跳过 {skip_cnt} 集{link_note}）",
+                    speed=f"全部完成（共 {total_eps} 集，跳过 {skip_cnt} 集{merge_note}{link_note}）",
                     file_path=str(series_dir),
                     file_size=total_size,
                     error_msg="",

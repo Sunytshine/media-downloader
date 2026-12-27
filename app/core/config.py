@@ -48,6 +48,8 @@ DEFAULT_GLOBAL_SETTINGS: dict[str, Any] = {
     "hc_search_concurrency": 6,
     "hc_search_timeout_sec": 10,
     "hc_batch_soft_limit": 200,
+    "hc_min_free_gb": 100,
+    "global_min_free_gb": 100,
     "hc_folder_template": "provider_category",
     "generic_max_concurrent": 2,
     "generic_default_proxy": True,
@@ -62,6 +64,30 @@ DEFAULT_GLOBAL_SETTINGS: dict[str, Any] = {
     "tg_api_id": "",
     "tg_api_hash": "",
 }
+
+
+def is_disk_below_redline(target_dir: Path | None = None) -> tuple[bool, float, int]:
+    """检查目标目录所在磁盘剩余空间是否低于全局红线（默认 100 GB，0 表示不限制）。"""
+    import shutil as _shutil
+
+    settings = load_global_settings()
+    raw = settings.get("global_min_free_gb")
+    if raw is None:
+        raw = settings.get("hc_min_free_gb", 100)
+    try:
+        redline = max(0, int(raw if raw is not None else 100))
+    except (TypeError, ValueError):
+        redline = 100
+    if redline <= 0:
+        return False, 0.0, 0
+    check_path = target_dir if (target_dir and target_dir.exists()) else DOWNLOAD_ROOT
+    if not check_path.exists():
+        return False, 0.0, redline
+    try:
+        free_gb = _shutil.disk_usage(str(check_path)).free / (1024**3)
+        return free_gb < redline, round(free_gb, 1), redline
+    except OSError:
+        return False, 0.0, redline
 
 
 SECRET_SETTINGS_KEYS = ("cookiecloud_password", "tg_api_hash")
