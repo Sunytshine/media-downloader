@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0e1219" />
   <title>MediaDownloader · 媒体下载中心</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=20261225" />
-  <link rel="stylesheet" href="/static/style.css?v=20261225" />
+  <link rel="stylesheet" href="/static/style.css?v=1.22" />
 </head>
 <body>
   <header class="topbar">
@@ -129,6 +129,43 @@
       <div class="stat-card"><span class="muted">下次随机追更（22~27h）</span><strong id="vsNextSync">--</strong><button id="vsSyncNowBtn" class="btn btn-secondary btn-sm" style="margin-top:6px">立即追更</button></div>
     </div>
 
+    <div class="card vs-search-card" style="margin-bottom:14px">
+      <div class="vs-search-bar">
+        <select id="vsSearchPlatform" title="搜索平台">
+          <option value="all">双平台</option>
+          <option value="bilibili">B站</option>
+          <option value="youtube">YouTube</option>
+        </select>
+        <select id="vsSearchKind" title="搜索类型">
+          <option value="video">视频</option>
+          <option value="channel">UP主 / 频道</option>
+        </select>
+        <select id="vsSearchSort" title="排序方式">
+          <option value="default">综合排序</option>
+          <option value="date">最新发布</option>
+          <option value="views">最多播放/粉丝</option>
+        </select>
+        <input id="vsSearchKw" type="text" placeholder="输入关键词搜索 B站 / YouTube..." style="flex:1;min-width:160px" />
+        <button id="vsSearchBtn" class="btn btn-primary">搜索</button>
+        <button id="vsSearchClearBtn" class="btn btn-ghost btn-sm">清空</button>
+      </div>
+      <div id="vsSearchHistory" class="vs-history-bar hidden"></div>
+      <div id="vsSearchPanel" class="vs-search-panel hidden">
+        <div class="row-between vs-search-head">
+          <div id="vsSearchTabs" class="vs-filter-tabs"></div>
+          <div class="row-gap">
+            <span id="vsSearchStatus" class="muted" style="font-size:12px"></span>
+            <button id="vsSearchCollapseBtn" class="btn btn-ghost btn-sm">收起结果</button>
+          </div>
+        </div>
+        <div id="vsSearchErrors" class="vs-search-errors hidden"></div>
+        <div id="vsSearchGrid" class="vs-search-grid"></div>
+        <div id="vsSearchMoreWrap" class="vs-search-more hidden">
+          <button id="vsSearchMoreBtn" class="btn btn-secondary btn-sm">加载更多</button>
+        </div>
+      </div>
+    </div>
+
     <div class="two-col">
       <div class="card">
         <h3>添加 B站 / YouTube 视频、合集或 UP 主</h3>
@@ -202,6 +239,27 @@
       <div class="stat-card"><span class="muted">有声书库统计</span><strong id="podStorage">--</strong><span class="muted">自动附带封面与简介</span></div>
       <div class="stat-card"><span class="muted">播客订阅源</span><strong id="podSubCount">0</strong><span class="muted" id="podLastSync">上次追更: --</span></div>
       <div class="stat-card"><span class="muted">下次自动追更</span><strong id="podNextSync">--</strong><button id="podSyncNowBtn" class="btn btn-secondary btn-sm" style="margin-top:6px">立即同步</button></div>
+    </div>
+
+    <div class="card vs-search-card" style="margin-bottom:14px">
+      <div class="vs-search-bar">
+        <select id="podSearchSource" title="搜索来源">
+          <option value="all">全部来源</option>
+          <option value="itunes">播客 RSS (Apple)</option>
+          <option value="bilibili">B站有声</option>
+        </select>
+        <input id="podSearchKw" type="text" placeholder="搜索播客节目名、主播或 B站有声合集..." style="flex:1;min-width:160px" />
+        <button id="podSearchBtn" class="btn btn-primary">搜索</button>
+        <button id="podSearchClearBtn" class="btn btn-ghost btn-sm">清空</button>
+      </div>
+      <div id="podSearchPanel" class="vs-search-panel hidden">
+        <div class="row-between vs-search-head">
+          <span id="podSearchStatus" class="muted" style="font-size:12px"></span>
+          <button id="podSearchCollapseBtn" class="btn btn-ghost btn-sm">收起</button>
+        </div>
+        <div id="podSearchErrors" class="vs-search-errors hidden"></div>
+        <div id="podSearchGrid" class="vs-search-grid"></div>
+      </div>
     </div>
 
     <div class="two-col">
@@ -331,6 +389,26 @@
       <div class="stat-card"><span class="muted">存储统计（Telegram）</span><strong id="tgStorage">--</strong><span class="muted">支持大视频与断点续抓</span></div>
       <div class="stat-card"><span class="muted">已订阅频道 / 群组</span><strong id="tgSubCount">0</strong><span class="muted" id="tgLastSync">上次归档: --</span></div>
       <div class="stat-card"><span class="muted">下次自动归档（12~18h）</span><strong id="tgNextSync">--</strong><button id="tgSyncNowBtn" class="btn btn-secondary btn-sm" style="margin-top:6px">立即同步全部</button></div>
+    </div>
+
+    <div class="card vs-search-card" style="margin-bottom:14px">
+      <div class="vs-search-bar">
+        <select id="tgSearchMode" title="搜索模式">
+          <option value="dialogs">搜已加频道/群组</option>
+          <option value="messages">搜频道内消息/文件</option>
+        </select>
+        <input id="tgSearchTarget" type="text" class="hidden" placeholder="目标 @频道名 / ID" style="width:165px" />
+        <input id="tgSearchKw" type="text" placeholder="输入频道名关键词（留空列出全部已加）..." style="flex:1;min-width:160px" />
+        <button id="tgSearchBtn" class="btn btn-primary">搜索</button>
+        <button id="tgSearchClearBtn" class="btn btn-ghost btn-sm">清空</button>
+      </div>
+      <div id="tgSearchPanel" class="vs-search-panel hidden">
+        <div class="row-between vs-search-head">
+          <span id="tgSearchStatus" class="muted" style="font-size:12px"></span>
+          <button id="tgSearchCollapseBtn" class="btn btn-ghost btn-sm">收起</button>
+        </div>
+        <div id="tgSearchResults" class="mini-list"></div>
+      </div>
     </div>
 
     <div class="two-col">
@@ -1086,6 +1164,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=1.2"></script>
+  <script src="/static/app.js?v=1.22"></script>
 </body>
 </html>

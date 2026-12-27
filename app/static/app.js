@@ -73,6 +73,7 @@ const PERSIST_DETAILS_IDS = ["cookieCloudDetails", "hcSettingsDetails", "tgAuthD
 const SYNC_PREF_FIELD_IDS = [
   "hcHideBad", "hcRangeCount", "hcSearchScope", "hcCheckUpdatesScope", "hcRefreshCacheScope",
   "vsQuality", "vsMode", "vsLimit", "vsProxyMode", "vsIncludePlaylist",
+  "vsSearchPlatform", "vsSearchKind", "vsSearchSort",
   "podFormat", "podLimit",
   "wbFilter", "wbMode", "wbLimit",
   "tgMediaFilter", "tgLimit", "tgProxyOverride",
@@ -986,6 +987,251 @@ async function vsLoadState() {
   } catch (e) { console.error(e); }
 }
 
+const vsSearchState = {
+  items: [],
+  filter: "all",
+  page: 1,
+  hasMore: false,
+  loading: false,
+  query: "",
+  history: [],
+  errors: {},
+};
+const VS_HIST_KEY = "md_vs_search_hist_v1";
+
+function vsLoadSearchHistory() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(VS_HIST_KEY) || "[]");
+    if (Array.isArray(raw)) {
+      vsSearchState.history = raw.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 12);
+    }
+  } catch {}
+  vsRenderSearchHistory();
+}
+
+function vsPushSearchHistory(kw) {
+  const s = String(kw || "").trim();
+  if (!s) return;
+  vsSearchState.history = [s, ...vsSearchState.history.filter((x) => x !== s)].slice(0, 12);
+  try { localStorage.setItem(VS_HIST_KEY, JSON.stringify(vsSearchState.history)); } catch {}
+  vsRenderSearchHistory();
+  scheduleSyncUiPrefsToServer({ fields: { vsSearchHistory: JSON.stringify(vsSearchState.history) } });
+}
+
+function vsRenderSearchHistory() {
+  const box = $("vsSearchHistory");
+  if (!box) return;
+  const list = vsSearchState.history || [];
+  if (!list.length) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  box.classList.remove("hidden");
+  box.innerHTML = `<span class="muted">历史:</span>` + list.map(
+    (kw) => `<button type="button" class="vs-history-chip" data-kw="${esc(kw)}" title="点击搜索">${esc(kw)}</button>`
+  ).join("") + `<button type="button" class="link-btn" id="vsHistClearBtn" style="font-size:11.5px;margin-left:4px">清除</button>`;
+  box.querySelectorAll(".vs-history-chip").forEach((btn) => {
+    btn.onclick = () => {
+      if ($("vsSearchKw")) $("vsSearchKw").value = btn.dataset.kw || "";
+      vsRunSearch(1, false);
+    };
+  });
+  const clr = $("vsHistClearBtn");
+  if (clr) {
+    clr.onclick = () => {
+      vsSearchState.history = [];
+      try { localStorage.removeItem(VS_HIST_KEY); } catch {}
+      vsRenderSearchHistory();
+      scheduleSyncUiPrefsToServer({ fields: { vsSearchHistory: "[]" } });
+    };
+  }
+}
+
+function vsCurrentOpts() {
+  const pm = $("vsProxyMode") ? $("vsProxyMode").value : "auto";
+  return {
+    quality: $("vsQuality") ? $("vsQuality").value : "best",
+    subtitles: $("vsSubs") ? Boolean($("vsSubs").checked) : true,
+    limit: Number(($("vsLimit") && $("vsLimit").value) || 20),
+    use_proxy: pm === "auto" ? null : (pm === "true"),
+  };
+}
+
+function vsRenderSearchResults() {
+  const panel = $("vsSearchPanel");
+  const tabsEl = $("vsSearchTabs");
+  const errEl = $("vsSearchErrors");
+  const grid = $("vsSearchGrid");
+  const moreWrap = $("vsSearchMoreWrap");
+  const statusEl = $("vsSearchStatus");
+  if (!panel || !grid) return;
+
+  panel.classList.remove("hidden");
+  const all = vsSearchState.items || [];
+  const biliCnt = all.filter((x) => x.platform === "bilibili").length;
+  const ytCnt = all.filter((x) => x.platform === "youtube").length;
+
+  tabsEl.innerHTML = [
+    ["all", `全部 (${all.length})`],
+    ["bilibili", `B站 (${biliCnt})`],
+    ["youtube", `YouTube (${ytCnt})`],
+  ].map(([k, label]) =>
+    `<button type="button" class="vs-filter-tab ${vsSearchState.filter === k ? "active" : ""}" data-pf="${k}">${label}</button>`
+  ).join("");
+  tabsEl.querySelectorAll(".vs-filter-tab").forEach((b) => {
+    b.onclick = () => { vsSearchState.filter = b.dataset.pf || "all"; vsRenderSearchResults(); };
+  });
+
+  const errs = Object.entries(vsSearchState.errors || {}).filter(([, v]) => v);
+  if (errs.length) {
+    errEl.classList.remove("hidden");
+    errEl.textContent = errs.map(([k, v]) => `${k === "bilibili" ? "B站" : "YouTube"}: ${v}`).join(" ｜ ");
+  } else {
+    errEl.classList.add("hidden");
+    errEl.textContent = "";
+  }
+
+  const shown = vsSearchState.filter === "all" ? all : all.filter((x) => x.platform === vsSearchState.filter);
+  statusEl.textContent = vsSearchState.loading ? "搜索中..." : `关键词「${vsSearchState.query}」共 ${shown.length} 条`;
+
+  if (!shown.length) {
+    grid.innerHTML = vsSearchState.loading
+      ? `<div class="muted">正在搜索 B站 / YouTube...</div>`
+      : `<div class="muted">未找到相关结果</div>`;
+  } else {
+    grid.innerHTML = shown.map((it) => {
+      const idx = all.indexOf(it);
+      const isCh = it.kind === "channel";
+      const platCls = it.platform === "bilibili" ? "bili" : "yt";
+      const platText = it.platform === "bilibili" ? "B站" : "YT";
+      const metaParts = [it.author, it.views, it.meta_extra, it.published_at].filter(Boolean);
+      const coverHtml = it.cover
+        ? `<img class="vs-thumb" src="${esc(it.cover)}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.display='none'" />`
+        : "";
+      let actHtml = "";
+      if (isCh) {
+        const subLbl = it.is_subscribed ? "已追更" : "追更";
+        actHtml = `<button type="button" class="btn ${it.is_subscribed ? "btn-ghost" : "btn-primary"} btn-sm" data-vs-act="sub" data-idx="${idx}" ${it.is_subscribed ? "disabled" : ""}>${subLbl}</button>`
+          + `<button type="button" class="btn btn-secondary btn-sm" data-vs-act="dl" data-idx="${idx}">下最新N条</button>`;
+      } else {
+        const qLbl = it.queue_status === "queued" ? "已入队" : (it.queue_status === "done" ? "已下载" : "下载");
+        actHtml = `<button type="button" class="btn ${it.queue_status === "queued" ? "btn-ghost" : "btn-primary"} btn-sm" data-vs-act="dl" data-idx="${idx}">${qLbl}</button>`
+          + `<button type="button" class="btn btn-secondary btn-sm" data-vs-act="pl" data-idx="${idx}" title="按整套分P/合集/列表入队">整套</button>`;
+      }
+      return `<div class="vs-card">
+        <a class="vs-thumb-wrap ${isCh ? "is-channel" : ""}" href="${esc(it.url)}" target="_blank" rel="noopener">
+          ${coverHtml}
+          <span class="vs-badge-plat ${platCls}">${platText}</span>
+          ${it.duration ? `<span class="vs-badge-dur">${esc(it.duration)}</span>` : ""}
+        </a>
+        <div class="vs-card-body">
+          <a class="vs-card-title" href="${esc(it.url)}" target="_blank" rel="noopener" title="${esc(it.title)}">${esc(it.title)}</a>
+          <div class="vs-card-meta" title="${esc(metaParts.join(" · "))}">${esc(metaParts.join(" · ") || (isCh ? "频道" : "视频"))}</div>
+          <div class="vs-card-actions">${actHtml}</div>
+        </div>
+      </div>`;
+    }).join("");
+
+    grid.querySelectorAll("[data-vs-act]").forEach((btn) => {
+      btn.onclick = async () => {
+        const act = btn.dataset.vsAct;
+        const it = vsSearchState.items[Number(btn.dataset.idx)];
+        if (!it) return;
+        const opts = vsCurrentOpts();
+        btn.disabled = true;
+        try {
+          if (act === "sub") {
+            const r = await api(`${VS_API}/subscriptions/add`, {
+              method: "POST",
+              body: JSON.stringify({ url: it.url, label: it.title, ...opts, include_playlist: false, run_now: true }),
+            });
+            it.is_subscribed = true;
+            toast(`已添加追更「${it.title}」（入队 ${r.added}）`);
+            vsRenderSearchResults();
+            vsLoadState();
+          } else {
+            const isPl = act === "pl";
+            const r = await api(`${VS_API}/queue/add`, {
+              method: "POST",
+              body: JSON.stringify({
+                urls: it.url,
+                mode: isPl ? "full" : "auto",
+                ...opts,
+                include_playlist: isPl,
+              }),
+            });
+            it.queue_status = "queued";
+            toast(`已入队「${it.title}」(${r.added} 项)`);
+            vsRenderSearchResults();
+            vsLoadState();
+            refreshHealth();
+          }
+        } catch (e) {
+          toast(e.message, 4000);
+          btn.disabled = false;
+        }
+      };
+    });
+  }
+
+  if (vsSearchState.hasMore && !vsSearchState.loading) {
+    moreWrap.classList.remove("hidden");
+  } else {
+    moreWrap.classList.add("hidden");
+  }
+}
+
+async function vsRunSearch(page = 1, append = false) {
+  const kwEl = $("vsSearchKw");
+  const kw = String((kwEl && kwEl.value) || "").trim();
+  if (!kw) {
+    toast("请输入搜索关键词");
+    return;
+  }
+  const plat = $("vsSearchPlatform") ? $("vsSearchPlatform").value : "all";
+  const kind = $("vsSearchKind") ? $("vsSearchKind").value : "video";
+  const sort = $("vsSearchSort") ? $("vsSearchSort").value : "default";
+
+  if (!append) {
+    vsSearchState.items = [];
+    vsSearchState.filter = "all";
+    vsSearchState.errors = {};
+    vsPushSearchHistory(kw);
+  }
+  vsSearchState.query = kw;
+  vsSearchState.page = page;
+  vsSearchState.loading = true;
+  if ($("vsSearchBtn")) $("vsSearchBtn").disabled = true;
+  if ($("vsSearchMoreBtn")) $("vsSearchMoreBtn").disabled = true;
+  vsRenderSearchResults();
+
+  try {
+    const qs = new URLSearchParams({ q: kw, platform: plat, kind, sort, page: String(page), limit: "12" });
+    const r = await api(`${VS_API}/search?${qs.toString()}`);
+    const newItems = Array.isArray(r.items) ? r.items : [];
+    if (append) {
+      const seen = new Set(vsSearchState.items.map((x) => `${x.platform}:${x.id}`));
+      for (const it of newItems) {
+        const k = `${it.platform}:${it.id}`;
+        if (!seen.has(k)) { seen.add(k); vsSearchState.items.push(it); }
+      }
+    } else {
+      vsSearchState.items = newItems;
+    }
+    vsSearchState.hasMore = Boolean(r.has_more);
+    vsSearchState.errors = r.errors || {};
+  } catch (e) {
+    vsSearchState.errors = { search: e.message || "搜索请求失败" };
+    toast(e.message || "搜索失败", 4000);
+  } finally {
+    vsSearchState.loading = false;
+    if ($("vsSearchBtn")) $("vsSearchBtn").disabled = false;
+    if ($("vsSearchMoreBtn")) $("vsSearchMoreBtn").disabled = false;
+    vsRenderSearchResults();
+  }
+}
+
 async function podLoadState() {
   try {
     const [s, lg] = await Promise.all([api(`${POD_API}/state`), api(`${POD_API}/logs`)]);
@@ -1430,6 +1676,29 @@ function bindEvents() {
   };
 
   // B站 / YouTube
+  vsLoadSearchHistory();
+  if ($("vsSearchBtn")) $("vsSearchBtn").onclick = () => vsRunSearch(1, false);
+  if ($("vsSearchKw")) {
+    $("vsSearchKw").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") { ev.preventDefault(); vsRunSearch(1, false); }
+    });
+  }
+  if ($("vsSearchMoreBtn")) $("vsSearchMoreBtn").onclick = () => vsRunSearch(vsSearchState.page + 1, true);
+  if ($("vsSearchClearBtn")) {
+    $("vsSearchClearBtn").onclick = () => {
+      if ($("vsSearchKw")) $("vsSearchKw").value = "";
+      vsSearchState.items = [];
+      vsSearchState.query = "";
+      vsSearchState.hasMore = false;
+      vsSearchState.errors = {};
+      if ($("vsSearchPanel")) $("vsSearchPanel").classList.add("hidden");
+    };
+  }
+  if ($("vsSearchCollapseBtn")) {
+    $("vsSearchCollapseBtn").onclick = () => {
+      if ($("vsSearchPanel")) $("vsSearchPanel").classList.add("hidden");
+    };
+  }
   if ($("vsMode") && $("vsIncludePlaylist")) {
     $("vsMode").addEventListener("change", () => {
       if ($("vsMode").value === "full") {
@@ -1477,6 +1746,76 @@ function bindEvents() {
   };
 
   // 有声书 / 播客
+  const podRunSearch = async () => {
+    const kw = String(($("podSearchKw") && $("podSearchKw").value) || "").trim();
+    if (!kw) { toast("请输入播客搜索关键词"); return; }
+    const src = $("podSearchSource") ? $("podSearchSource").value : "all";
+    const panel = $("podSearchPanel"), status = $("podSearchStatus"), errEl = $("podSearchErrors"), grid = $("podSearchGrid");
+    panel.classList.remove("hidden");
+    status.textContent = "搜索中...";
+    errEl.classList.add("hidden");
+    grid.innerHTML = `<div class="muted">正在搜索播客 / B站有声...</div>`;
+    $("podSearchBtn").disabled = true;
+    try {
+      const r = await api(`${POD_API}/search?` + new URLSearchParams({ q: kw, source: src, limit: "12" }).toString());
+      const items = Array.isArray(r.items) ? r.items : [];
+      const errs = Object.entries(r.errors || {}).filter(([, v]) => v);
+      if (errs.length) {
+        errEl.classList.remove("hidden");
+        errEl.textContent = errs.map(([k, v]) => `${k === "itunes" ? "播客RSS" : "B站"}: ${v}`).join(" ｜ ");
+      }
+      status.textContent = `关键词「${kw}」共 ${items.length} 条`;
+      if (!items.length) { grid.innerHTML = `<div class="muted">未找到相关节目</div>`; return; }
+      grid.innerHTML = items.map((it, idx) => {
+        const isBi = it.source === "bilibili";
+        const meta = [it.author, it.meta_extra].filter(Boolean).join(" · ");
+        const cover = it.cover ? `<img class="vs-thumb" src="${esc(it.cover)}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.display='none'" />` : "";
+        return `<div class="vs-card">
+          <a class="vs-thumb-wrap" href="${esc(it.url)}" target="_blank" rel="noopener">
+            ${cover}
+            <span class="vs-badge-plat ${isBi ? "bili" : "yt"}" style="${isBi ? "" : "background:rgba(139,92,246,.92)"}">${isBi ? "B站" : "RSS"}</span>
+          </a>
+          <div class="vs-card-body">
+            <a class="vs-card-title" href="${esc(it.url)}" target="_blank" rel="noopener" title="${esc(it.title)}">${esc(it.title)}</a>
+            <div class="vs-card-meta" title="${esc(meta)}">${esc(meta || (isBi ? "B站音频" : "播客 RSS"))}</div>
+            <div class="vs-card-actions">
+              <button type="button" class="btn ${it.is_subscribed ? "btn-ghost" : "btn-primary"} btn-sm" data-pod-act="sub" data-idx="${idx}" ${it.is_subscribed ? "disabled" : ""}>${it.is_subscribed ? "已订阅" : "订阅"}</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-pod-act="dl" data-idx="${idx}">转换</button>
+            </div>
+          </div>
+        </div>`;
+      }).join("");
+      grid.querySelectorAll("[data-pod-act]").forEach((btn) => {
+        btn.onclick = async () => {
+          const it = items[Number(btn.dataset.idx)];
+          if (!it) return;
+          btn.disabled = true;
+          try {
+            const fmt = $("podFormat").value;
+            const lim = Number($("podLimit").value || 15);
+            if (btn.dataset.podAct === "sub") {
+              await api(`${POD_API}/subscriptions/add`, { method: "POST", body: JSON.stringify({ url: it.url, book_name: it.title, audio_format: fmt, limit: lim, run_now: true }) });
+              btn.textContent = "已订阅";
+              toast(`已订阅「${it.title}」并入队`);
+            } else {
+              await api(`${POD_API}/queue/add`, { method: "POST", body: JSON.stringify({ urls: it.url, book_name: it.title, audio_format: fmt, limit: lim }) });
+              btn.textContent = "已入队";
+              toast(`已加入转换队列「${it.title}」`);
+            }
+            podLoadState(); refreshHealth();
+          } catch (e) { toast(e.message, 4000); btn.disabled = false; }
+        };
+      });
+    } catch (e) {
+      status.textContent = "搜索失败";
+      grid.innerHTML = `<div class="muted">${esc(e.message)}</div>`;
+    } finally { $("podSearchBtn").disabled = false; }
+  };
+  if ($("podSearchBtn")) $("podSearchBtn").onclick = podRunSearch;
+  if ($("podSearchKw")) $("podSearchKw").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); podRunSearch(); } });
+  if ($("podSearchClearBtn")) $("podSearchClearBtn").onclick = () => { $("podSearchKw").value = ""; $("podSearchGrid").innerHTML = ""; $("podSearchPanel").classList.add("hidden"); };
+  if ($("podSearchCollapseBtn")) $("podSearchCollapseBtn").onclick = () => $("podSearchPanel").classList.add("hidden");
+
   $("podAddBtn").onclick = async () => {
     const btn = $("podAddBtn"); btn.disabled = true;
     try {
@@ -1596,6 +1935,108 @@ function bindEvents() {
     if (!confirm("确定注销当前 Telegram 会话吗？")) return;
     await api(`${TG_API}/auth/logout`, { method: "POST" }); toast("已注销会话"); tgLoadState();
   };
+  if ($("tgSearchMode")) {
+    $("tgSearchMode").addEventListener("change", () => {
+      const isMsg = $("tgSearchMode").value === "messages";
+      $("tgSearchTarget").classList.toggle("hidden", !isMsg);
+      $("tgSearchKw").placeholder = isMsg ? "输入消息或文件名关键词..." : "输入频道名关键词（留空列出全部已加）...";
+      if (isMsg && !$("tgSearchTarget").value && $("tgTargetInput").value) {
+        $("tgSearchTarget").value = $("tgTargetInput").value;
+      }
+    });
+  }
+  const tgRunSearch = async () => {
+    const mode = $("tgSearchMode") ? $("tgSearchMode").value : "dialogs";
+    const kw = String(($("tgSearchKw") && $("tgSearchKw").value) || "").trim();
+    const target = String(($("tgSearchTarget") && $("tgSearchTarget").value) || $("tgTargetInput").value || "").trim();
+    if (mode === "messages" && !target) { toast("请先填写目标 @频道名 或先在上方选一个频道"); return; }
+    if (mode === "messages" && !kw) { toast("请输入消息或文件关键词"); return; }
+    const panel = $("tgSearchPanel"), status = $("tgSearchStatus"), box = $("tgSearchResults");
+    panel.classList.remove("hidden");
+    status.textContent = "搜索中...";
+    box.innerHTML = `<div class="muted">正在查询 Telegram...</div>`;
+    $("tgSearchBtn").disabled = true;
+    try {
+      const qs = new URLSearchParams({ mode, q: kw, target, limit: "25" });
+      const r = await api(`${TG_API}/search?${qs.toString()}`);
+      const items = Array.isArray(r.items) ? r.items : [];
+      status.textContent = mode === "messages" ? `频道 ${target} 匹配 ${items.length} 条消息` : `匹配 ${items.length} 个已加频道/群组`;
+      if (!items.length) { box.innerHTML = `<div class="muted">未找到匹配结果</div>`; return; }
+      if (mode === "dialogs") {
+        box.innerHTML = items.map((d, idx) => `<div class="mini-row" style="gap:8px;flex-wrap:wrap">
+          <div style="min-width:0;flex:1">
+            <span class="tag-mini tag-proxy" style="margin:0 6px 0 0">${d.kind === "channel" ? "频道" : "群组"}</span>
+            <strong>${esc(d.title)}</strong>
+            <span class="muted" style="margin-left:6px">${esc(d.target)}</span>
+          </div>
+          <div class="row-gap">
+            <button type="button" class="btn btn-secondary btn-sm" data-tg-sact="use" data-idx="${idx}">填入/搜消息</button>
+            <button type="button" class="btn ${d.is_subscribed ? "btn-ghost" : "btn-primary"} btn-sm" data-tg-sact="sub" data-idx="${idx}" ${d.is_subscribed ? "disabled" : ""}>${d.is_subscribed ? "已订阅" : "订阅"}</button>
+          </div>
+        </div>`).join("");
+        box.querySelectorAll("[data-tg-sact]").forEach((btn) => {
+          btn.onclick = async () => {
+            const d = items[Number(btn.dataset.idx)];
+            if (!d) return;
+            if (btn.dataset.tgSact === "use") {
+              $("tgTargetInput").value = d.target;
+              $("tgSearchTarget").value = d.target;
+              $("tgSearchMode").value = "messages";
+              $("tgSearchTarget").classList.remove("hidden");
+              $("tgSearchKw").value = "";
+              $("tgSearchKw").placeholder = `在「${d.title}」中搜消息/文件...`;
+              $("tgSearchKw").focus();
+              toast(`已选中 ${d.title}`);
+            } else {
+              btn.disabled = true;
+              try {
+                await api(`${TG_API}/subscriptions/add`, { method: "POST", body: JSON.stringify({ target: d.target, label: d.title, media_filter: $("tgMediaFilter").value, limit: Number($("tgLimit").value || 100), run_now: true }) });
+                btn.textContent = "已订阅";
+                toast(`已订阅「${d.title}」`);
+                tgLoadState();
+              } catch (e) { toast(e.message, 4000); btn.disabled = false; }
+            }
+          };
+        });
+      } else {
+        const typeMap = { video: "视频", photo: "图片", audio: "音频", document: "文件", text: "文本" };
+        box.innerHTML = items.map((m, idx) => {
+          const desc = m.filename || m.text || "(无文字内容)";
+          const sz = m.size_bytes ? ` · ${fmtSize(m.size_bytes)}` : "";
+          return `<div class="mini-row" style="gap:8px;flex-wrap:wrap">
+            <div style="min-width:0;flex:1">
+              <span class="tag-mini" style="margin:0 6px 0 0">${typeMap[m.media_type] || m.media_type}</span>
+              <span>${esc(desc)}</span>
+              <span class="muted" style="margin-left:6px">#${m.id} · ${esc(m.date)}${sz}</span>
+            </div>
+            ${m.has_media ? `<button type="button" class="btn btn-primary btn-sm" data-tg-msg-dl="${idx}">下载</button>` : `<span class="muted">无附件</span>`}
+          </div>`;
+        }).join("");
+        box.querySelectorAll("[data-tg-msg-dl]").forEach((btn) => {
+          btn.onclick = async () => {
+            const m = items[Number(btn.dataset.tgMsgDl)];
+            if (!m) return;
+            btn.disabled = true;
+            btn.textContent = "下载中...";
+            try {
+              const res = await api(`${TG_API}/messages/download`, { method: "POST", body: JSON.stringify({ target: m.target, message_id: m.id }) });
+              btn.textContent = "已完成";
+              toast(`已下载: ${res.filename}`);
+              tgLoadState();
+            } catch (e) { toast(e.message, 4500); btn.disabled = false; btn.textContent = "下载"; }
+          };
+        });
+      }
+    } catch (e) {
+      status.textContent = "查询失败";
+      box.innerHTML = `<div class="muted">${esc(e.message)}</div>`;
+    } finally { $("tgSearchBtn").disabled = false; }
+  };
+  if ($("tgSearchBtn")) $("tgSearchBtn").onclick = tgRunSearch;
+  if ($("tgSearchKw")) $("tgSearchKw").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); tgRunSearch(); } });
+  if ($("tgSearchClearBtn")) $("tgSearchClearBtn").onclick = () => { $("tgSearchKw").value = ""; $("tgSearchResults").innerHTML = ""; $("tgSearchPanel").classList.add("hidden"); };
+  if ($("tgSearchCollapseBtn")) $("tgSearchCollapseBtn").onclick = () => $("tgSearchPanel").classList.add("hidden");
+
   $("tgLoadDialogsBtn").onclick = async () => {
     try {
       toast("正在加载已加入频道与群组...");
@@ -1788,6 +2229,15 @@ async function init() {
         else el.value = String(srvFields[id]);
       }
       if (state.hc.providers && state.hc.providers.length) hcRenderProviders();
+      if (srvFields.vsSearchHistory) {
+        try {
+          const parsedHist = JSON.parse(String(srvFields.vsSearchHistory));
+          if (Array.isArray(parsedHist)) {
+            vsSearchState.history = parsedHist.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 12);
+            vsRenderSearchHistory();
+          }
+        } catch {}
+      }
     }).catch(() => { _uiPrefsLoaded = true; }),
     api(`${HC_API}/providers`).then((p) => {
       state.hc.providers = p.providers || [];

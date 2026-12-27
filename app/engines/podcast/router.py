@@ -6,9 +6,11 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
+from . import search as search_svc
 from . import service as svc
 
 router = APIRouter(prefix="/api/engines/podcast", tags=["podcast"])
@@ -48,6 +50,15 @@ async def get_state() -> dict[str, Any]:
             "last_sync_at": svc.SUBS_STATE.get("last_sync_at") or "尚未执行",
             "next_sync_at": datetime.fromtimestamp(next_ts).strftime("%Y-%m-%d %H:%M:%S"),
         }
+
+
+@router.get("/search")
+async def search_podcasts(
+    q: str = Query(..., min_length=1, max_length=120),
+    source: str = Query("all"),
+    limit: int = Query(12, ge=1, le=25),
+) -> dict[str, Any]:
+    return await run_in_threadpool(search_svc.search_podcasts, query=q, source=source, limit=limit)
 
 
 @router.post("/queue/add")

@@ -6,9 +6,12 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import Response
 from pydantic import BaseModel
 
+from . import search as search_svc
 from . import service as svc
 
 router = APIRouter(prefix="/api/engines/video_subs", tags=["video_subs"])
@@ -58,6 +61,41 @@ async def get_state() -> dict[str, Any]:
             "last_sync_at": svc.SUBS_STATE.get("last_sync_at") or "尚未执行",
             "next_sync_at": datetime.fromtimestamp(next_ts).strftime("%Y-%m-%d %H:%M:%S"),
         }
+
+
+@router.get("/search")
+async def search_videos(
+    q: str = Query(..., min_length=1, max_length=120),
+    platform: str = Query("all"),
+    kind: str = Query("video"),
+    sort: str = Query("default"),
+    page: int = Query(1, ge=1, le=20),
+    limit: int = Query(12, ge=1, le=24),
+) -> dict[str, Any]:
+    return await run_in_threadpool(
+        search_svc.search_media,
+        query=q,
+        platform=platform,
+        kind=kind,
+        sort=sort,
+        page=page,
+        limit=limit,
+    )
+
+
+@router.get("/cover")
+async def proxy_cover(url: str = Query(..., min_length=8, max_length=1024)) -> Response:
+    try:
+        data, ctype = await run_in_threadpool(search_svc.fetch_cover_bytes, url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return Response(
+        content=data,
+        media_type=ctype,
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
 
 
 @router.post("/queue/add")

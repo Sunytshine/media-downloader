@@ -120,9 +120,12 @@ def _resolve_safe_path(root_id: str, rel_path: str) -> tuple[Path, Path]:
     if not meta:
         raise HTTPException(status_code=400, detail=f"未知根目录: {root_id}")
     base = meta["path"].resolve()
-    raw_rel = (rel_path or "").replace("\\", "/").strip().lstrip("/")
-    if "\x00" in raw_rel:
+    raw_norm = (rel_path or "").replace("\\", "/").strip()
+    if "\x00" in raw_norm:
         raise HTTPException(status_code=400, detail="非法路径")
+    if raw_norm.startswith("/") or re.match(r"^[a-zA-Z]:", raw_norm):
+        raise HTTPException(status_code=403, detail="禁止访问白名单目录以外的绝对路径")
+    raw_rel = raw_norm.lstrip("/")
     candidate = (base / raw_rel).resolve() if raw_rel else base
     if not _is_under(candidate, base):
         raise HTTPException(status_code=403, detail="禁止访问白名单目录以外的路径")

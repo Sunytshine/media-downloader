@@ -863,6 +863,9 @@ class BatchConfirmEnqueueRequest(BaseModel):
 @router.post("/batch/scan")
 async def start_batch_scan(req: BatchScanRequest) -> dict[str, Any]:
     from .batch_scan import start_scan
+    providers = {p["id"]: p for p in load_providers()}
+    if req.provider_id not in providers:
+        raise HTTPException(status_code=404, detail=f"未找到组件: {req.provider_id}")
     return start_scan(
         provider_id=req.provider_id,
         scope=req.scope,

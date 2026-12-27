@@ -55,6 +55,16 @@ def upsert_cat_sub(payload: dict[str, Any]) -> dict[str, Any]:
     mode = str(payload.get("merge_mode") or "duration").strip().lower()
     if mode not in ("duration", "episodes", "season", "none"):
         mode = "duration"
+    providers = {p["id"]: p for p in load_providers()}
+    pinfo = providers.get(pid) or {}
+    raw_ptitle = str(payload.get("provider_title") or "").strip()
+    resolved_ptitle = raw_ptitle if (raw_ptitle and raw_ptitle != pid) else str(pinfo.get("title") or pid)
+    raw_ctitle = str(payload.get("category_title") or "").strip()
+    if not raw_ctitle or raw_ctitle == cid:
+        cat_match = next((c for c in (pinfo.get("categories") or []) if str(c.get("id")) == cid), None)
+        resolved_ctitle = str((cat_match or {}).get("title") or ("首页" if cid == "__home__" else cid))
+    else:
+        resolved_ctitle = raw_ctitle
     with _LOCK:
         items = _load_subs_unlocked()
         sub_id = str(payload.get("id") or "").strip()
@@ -65,9 +75,9 @@ def upsert_cat_sub(payload: dict[str, Any]) -> dict[str, Any]:
         rec = {
             "id": existing["id"] if existing else uuid.uuid4().hex[:10],
             "provider_id": pid,
-            "provider_title": str(payload.get("provider_title") or pid),
+            "provider_title": resolved_ptitle,
             "category_id": cid,
-            "category_title": str(payload.get("category_title") or cid),
+            "category_title": resolved_ctitle,
             "interval_hours": max(1, min(int(payload.get("interval_hours") or 24), 168)),
             "max_pages": max(1, min(int(payload.get("max_pages") or 3), 30)),
             "min_rating": max(0.0, float(payload.get("min_rating") or 0.0)),

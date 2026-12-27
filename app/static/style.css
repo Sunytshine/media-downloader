@@ -423,3 +423,81 @@ input:focus, select:focus, textarea:focus {
   margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);
 }
 
+/* ---------- B站 / YouTube 搜索与结果网格 ---------- */
+.vs-search-card { padding: 12px 14px; }
+.vs-search-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.vs-history-bar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  margin-top: 8px; font-size: 12px;
+}
+.vs-history-chip {
+  background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
+  border-radius: 999px; padding: 2px 10px; font-size: 12px; cursor: pointer;
+  max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.vs-history-chip:hover { border-color: var(--primary); color: var(--primary); }
+.vs-search-panel { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+.vs-search-head { flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.vs-filter-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.vs-filter-tab {
+  background: var(--panel-2); border: 1px solid var(--border); color: var(--muted);
+  border-radius: 8px; padding: 4px 10px; font-size: 12px; cursor: pointer;
+}
+.vs-filter-tab.active {
+  background: rgba(59,130,246,.16); border-color: var(--primary); color: var(--text); font-weight: 600;
+}
+.vs-search-errors {
+  margin-bottom: 10px; padding: 6px 10px; border-radius: 8px;
+  background: rgba(245,158,11,.12); border: 1px solid rgba(245,158,11,.35);
+  color: #fbbf24; font-size: 12px;
+}
+.vs-search-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(235px, 1fr)); gap: 12px;
+}
+.vs-card {
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
+}
+.vs-card:hover { border-color: #3a4c68; }
+.vs-thumb-wrap {
+  position: relative; aspect-ratio: 16 / 9; background: #0b0f16; overflow: hidden; flex-shrink: 0;
+}
+.vs-thumb-wrap.is-channel { display: flex; align-items: center; justify-content: center; }
+.vs-thumb { width: 100%; height: 100%; object-fit: cover; display: block; }
+.vs-thumb-wrap.is-channel .vs-thumb {
+  width: 72px; height: 72px; border-radius: 50%; object-fit: cover; border: 2px solid var(--border);
+}
+.vs-badge-plat {
+  position: absolute; top: 6px; left: 6px; padding: 1px 6px; border-radius: 6px;
+  font-size: 11px; font-weight: 600; color: #fff;
+}
+.vs-badge-plat.bili { background: rgba(251,114,153,.92); }
+.vs-badge-plat.yt { background: rgba(239,68,68,.92); }
+.vs-badge-dur {
+  position: absolute; right: 6px; bottom: 6px; padding: 1px 6px; border-radius: 5px;
+  font-size: 11px; color: #fff; background: rgba(0,0,0,.78);
+}
+.vs-card-body { display: flex; flex-direction: column; flex: 1; padding: 8px 10px; gap: 6px; min-width: 0; }
+.vs-card-title {
+  color: var(--text); text-decoration: none; font-size: 13px; font-weight: 600; line-height: 1.38;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.vs-card-title:hover { color: var(--primary); }
+.vs-card-meta {
+  font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.vs-card-actions { display: flex; gap: 6px; margin-top: auto; flex-wrap: wrap; }
+.vs-card-actions .btn { padding: 4px 10px; font-size: 12px; }
+.vs-search-more { display: flex; justify-content: center; margin-top: 12px; }
+@media (max-width: 680px) {
+  .vs-search-bar { gap: 6px; }
+  .vs-search-bar select { flex: 1 1 30%; min-width: 88px; }
+  .vs-search-bar #vsSearchKw { flex: 1 1 100%; }
+  .vs-search-grid { grid-template-columns: 1fr; gap: 8px; }
+  .vs-card { flex-direction: row; }
+  .vs-thumb-wrap { width: 126px; aspect-ratio: 16 / 10; }
+  .vs-thumb-wrap.is-channel { width: 82px; }
+  .vs-thumb-wrap.is-channel .vs-thumb { width: 52px; height: 52px; }
+  .vs-card-body { padding: 7px 9px; gap: 4px; }
+}
+

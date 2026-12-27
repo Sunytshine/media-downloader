@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
@@ -91,6 +91,36 @@ async def auth_verify(req: TgVerifyReq) -> dict[str, Any]:
 @router.post("/auth/logout")
 async def auth_logout() -> dict[str, Any]:
     return await run_in_threadpool(svc.logout_session)
+
+
+class TgMsgDownloadReq(BaseModel):
+    target: str
+    message_id: int
+
+
+@router.get("/search")
+async def search_tg(
+    q: str = Query("", max_length=120),
+    mode: str = Query("dialogs"),
+    target: str = Query(""),
+    limit: int = Query(25, ge=1, le=50),
+) -> dict[str, Any]:
+    try:
+        if mode == "messages":
+            items = await run_in_threadpool(svc.search_messages, target, q, limit)
+            return {"mode": "messages", "items": items}
+        items = await run_in_threadpool(svc.search_dialogs, q, limit)
+        return {"mode": "dialogs", "items": items}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/messages/download")
+async def download_tg_message(req: TgMsgDownloadReq) -> dict[str, Any]:
+    try:
+        return await run_in_threadpool(svc.download_single_message, req.target, req.message_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/dialogs")

@@ -676,3 +676,113 @@ def start_engine() -> None:
 def shutdown_engine() -> None:
     if _LOOP and _LOOP.is_running():
         _LOOP.call_soon_threadsafe(_LOOP.stop)
+
+
+_DIALOGS_CACHE_LOCK = threading.Lock()
+_DIALOGS_CACHE: tuple[float, List[Dict[str, Any]]] = (0.0, [])
+
+
+def search_dialogs(query: str, limit: int = 30) -> List[Dict[str, Any]]:
+    """搜索已加入的群组 / 频道（本地模糊匹配 + 60 秒缓存，零风控）。"""
+    global _DIALOGS_CACHE
+    q = (query or "").strip().lower()
+    now = time.time()
+    with _DIALOGS_CACHE_LOCK:
+        ts, cached = _DIALOGS_CACHE
+    if not cached or (now - ts) > 60.0:
+        cached = list_dialogs(limit=200)
+        with _DIALOGS_CACHE_LOCK:
+            _DIALOGS_CACHE = (now, cached)
+    with STATE_LOCK:
+        sub_targets = {str(s.get("target") or "").lower() for s in (SUBS_STATE.get("items") or [])}
+    out: List[Dict[str, Any]] = []
+    for d in cached:
+        hay = f"{d.get('title') or ''} {d.get('username') or ''} {d.get('target') or ''}".lower()
+        if q and q not in hay:
+            continue
+        item = dict(d)
+        item["is_subscribed"] = str(d.get("target") or "").lower() in sub_targets
+        out.append(item)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _detect_msg_media(msg: Any) -> Tuple[str, str, int]:
+    """返回 (media_type, filename, size_bytes)。"""
+    file_obj = getattr(msg, "file", None)
+    size = int(getattr(file_obj, "size", 0) or 0) if file_obj else 0
+    fname = str(getattr(file_obj, "name", "") or "") if file_obj else ""
+    if getattr(msg, "video", None):
+        return "video", fname, size
+    if getattr(msg, "photo", None):
+        return "photo", fname, size
+    if getattr(msg, "audio", None) or getattr(msg, "voice", None):
+        return "audio", fname, size
+    if getattr(msg, "document", None):
+        return "document", fname, size
+    return "text", "", 0
+
+
+def search_messages(target: str, query: str, limit: int = 20) -> List[Dict[str, Any]]:
+    """在指定频道/群组内搜索消息或文件关键词。"""
+    norm = _normalize_target(target)
+    if not norm:
+        raise ValueError("请先选择或输入频道/群组")
+    q = (query or "").strip()
+    if not q:
+        raise ValueError("请输入搜索关键词")
+    lim = max(1, min(int(limit or 20), 50))
+
+    async def _do():
+        client = await _get_client()
+        if not await client.is_user_authorized():
+            raise ValueError("Telegram 尚未登录，请先完成验证码登录")
+        entity = await client.get_entity(norm)
+        out: List[Dict[str, Any]] = []
+        async for msg in client.iter_messages(entity, search=q, limit=lim):
+            mtype, fname, fsize = _detect_msg_media(msg)
+            text = (getattr(msg, "message", "") or "").replace("\n", " ").strip()
+            dt = getattr(msg, "date", None)
+            date_str = dt.strftime("%Y-%m-%d %H:%M") if dt else ""
+            out.append({
+                "id": int(msg.id),
+                "target": norm,
+                "date": date_str,
+                "media_type": mtype,
+                "filename": fname,
+                "size_bytes": fsize,
+                "text": text[:160],
+                "has_media": mtype != "text",
+            })
+        return out
+
+    return _run_in_tg_loop(_do(), timeout=35.0)
+
+
+def download_single_message(target: str, message_id: int) -> Dict[str, Any]:
+    """按消息 ID 精准下载单条媒体/文件到 TG_DOWNLOAD_DIR/<频道名>/。"""
+    norm = _normalize_target(target)
+    if not norm:
+        raise ValueError("频道/群组不能为空")
+
+    async def _do():
+        client = await _get_client()
+        if not await client.is_user_authorized():
+            raise ValueError("Telegram 尚未登录，请先完成验证码登录")
+        entity = await client.get_entity(norm)
+        msg = await client.get_messages(entity, ids=int(message_id))
+        if not msg or not getattr(msg, "media", None):
+            raise ValueError("该消息不存在或不包含可下载媒体/文件")
+        title = getattr(entity, "title", "") or getattr(entity, "username", "") or str(norm)
+        safe_dir = sanitize_name(title, max_len=60, fallback="telegram")
+        out_dir = TG_DOWNLOAD_DIR / safe_dir
+        out_dir.mkdir(parents=True, exist_ok=True)
+        saved = await client.download_media(msg, file=str(out_dir))
+        if not saved:
+            raise ValueError("下载未生成文件")
+        fpath = Path(saved)
+        append_log("INFO", f"搜索单条下载完成: {fpath.name}")
+        return {"success": True, "file_path": str(fpath), "filename": fpath.name}
+
+    return _run_in_tg_loop(_do(), timeout=120.0)

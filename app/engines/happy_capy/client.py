@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 from typing import Any, AsyncIterator
 from urllib.parse import quote
@@ -99,10 +100,10 @@ class HappyCapyClient:
             "provider_id": provider_id,
             "provider_title": provider_title,
             "item_id": str(raw.get("id") or ""),
-            "title": str(raw.get("title") or raw.get("id") or "未命名资源").strip(),
+            "title": html.unescape(str(raw.get("title") or raw.get("id") or "未命名资源")).strip(),
             "poster_url": poster,
-            "description": str(raw.get("description") or "").strip(),
-            "remark": str(raw.get("remark") or "").strip(),
+            "description": html.unescape(str(raw.get("description") or "")).strip(),
+            "remark": html.unescape(str(raw.get("remark") or "")).strip(),
             "media_type": str(raw.get("mediaType") or "tv"),
             "category_title": category_title,
         }

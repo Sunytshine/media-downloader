@@ -179,7 +179,13 @@ def save_global_settings(updates: dict[str, Any]) -> dict[str, Any]:
             if v is not None and str(v).strip():
                 cur[k] = str(v).strip()
         elif k in DEFAULT_GLOBAL_SETTINGS and v is not None:
-            cur[k] = v
+            if k in ("global_min_free_gb", "hc_min_free_gb"):
+                try:
+                    cur[k] = max(0, int(v))
+                except (TypeError, ValueError):
+                    continue
+            else:
+                cur[k] = v
     GLOBAL_SETTINGS_PATH.write_text(
         json.dumps(cur, ensure_ascii=False, indent=2),
         encoding="utf-8",
