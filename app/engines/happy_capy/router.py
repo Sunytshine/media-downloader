@@ -477,9 +477,9 @@ async def _find_series_seasons_core(
                 added_this_page += 1
             if not page_items or added_this_page == 0:
                 break
-        found_nums = sorted(
+        found_nums = sorted(set(
             n for n in (parse_season_info(str(v.get("title") or "")).get("season_num", 0) for v in by_id.values()) if n > 0
-        )
+        ))
         if found_nums and found_nums[0] == 1 and len(found_nums) >= found_nums[-1]:
             break
 
