@@ -512,12 +512,29 @@ class DownloadManager:
                         file_size=total_size,
                     )
                     continue
-                try:
-                    f = await self._download_single_stream(
-                        tid, ep["url"], ep["headers"], series_dir, ep_name, threads, proxy_url,
-                        ep_label=ep_label, ep_idx=idx, ep_total=total_eps,
-                    )
-                    total_size += f.stat().st_size
+                last_ep_exc: Exception | None = None
+                downloaded_ep: Path | None = None
+                for attempt in range(3):
+                    if tid in self._canceled:
+                        return
+                    try:
+                        downloaded_ep = await self._download_single_stream(
+                            tid, ep["url"], ep["headers"], series_dir, ep_name, threads, proxy_url,
+                            ep_label=ep_label, ep_idx=idx, ep_total=total_eps,
+                        )
+                        last_ep_exc = None
+                        break
+                    except Exception as ep_exc:
+                        last_ep_exc = ep_exc
+                        if attempt < 2 and tid not in self._canceled:
+                            wait_s = 1.5 * (attempt + 1)
+                            update_task(
+                                tid,
+                                log_tail=f"{ep_label}第 {attempt + 1} 次失败，{wait_s:.1f}s 后自动重试: {str(ep_exc)[:120]}",
+                            )
+                            await asyncio.sleep(wait_s)
+                if downloaded_ep is not None:
+                    total_size += downloaded_ep.stat().st_size
                     ok_cnt += 1
                     update_task(
                         tid,
@@ -525,11 +542,11 @@ class DownloadManager:
                         speed=f"{ep_label}完成",
                         file_size=total_size,
                     )
-                except Exception as ep_exc:
+                else:
                     failed_eps.append(ep_num)
                     update_task(
                         tid,
-                        log_tail=f"{ep_label}失败: {str(ep_exc)[:150]}",
+                        log_tail=f"{ep_label}重试3次仍失败: {str(last_ep_exc)[:150]}",
                     )
 
             if tid in self._canceled:
