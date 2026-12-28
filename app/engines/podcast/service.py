@@ -45,7 +45,8 @@ ACTIVE_PROC: Optional[subprocess.Popen[str]] = None
 ACTIVE_ABORTED = False
 _STARTED = False
 
-QUEUE_STATE: Dict[str, Any] = {"current": None, "pending": [], "history": []}
+QUEUE_STATE: Dict[str, Any] = {"current": None, "pending": [], "history": [], "paused": False, "low_priority": True}
+YIELD_REASON: str = ""
 SUBS_STATE: Dict[str, Any] = {"last_sync_at": None, "next_sync_at": 0.0, "items": []}
 
 URL_RE = re.compile(r"https?://[^\s<>\"'\]）)】，,]+", re.IGNORECASE)
@@ -409,14 +410,97 @@ def trigger_subscriptions_sync(reason: str = "定时追更") -> int:
     return total
 
 
+def _other_engines_busy() -> str:
+    """轻量检测其他下载引擎是否有活跃任务，返回忙碌引擎名（空闲返回空串）。"""
+    try:
+        from app.core.registry import list_engines
+        for eng in list_engines():
+            if eng.engine_id == "podcast" or not eng.get_summary:
+                continue
+            try:
+                sm = eng.get_summary() or {}
+                if int(sm.get("active") or 0) > 0:
+                    return str(eng.title or eng.engine_id)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return ""
+
+
+def _wait_if_paused_or_busy(is_aborted_fn) -> None:
+    global YIELD_REASON
+    while not is_aborted_fn():
+        with STATE_LOCK:
+            paused = bool(QUEUE_STATE.get("paused", False))
+            low_pri = bool(QUEUE_STATE.get("low_priority", True))
+        if paused:
+            YIELD_REASON = "已手动暂停"
+            with STATE_LOCK:
+                if QUEUE_STATE.get("current"):
+                    QUEUE_STATE["current"]["note"] = "已暂停（等待继续）"
+            WAKEUP_EVENT.wait(timeout=3.0)
+            WAKEUP_EVENT.clear()
+            continue
+        if low_pri:
+            busy = _other_engines_busy()
+            if busy:
+                YIELD_REASON = f"让路中（{busy} 下载优先）"
+                with STATE_LOCK:
+                    if QUEUE_STATE.get("current"):
+                        QUEUE_STATE["current"]["note"] = f"低优先级让路中（等待 {busy} 空闲）"
+                WAKEUP_EVENT.wait(timeout=5.0)
+                WAKEUP_EVENT.clear()
+                continue
+        YIELD_REASON = ""
+        break
+
+
+def set_paused(paused: bool) -> bool:
+    with STATE_LOCK:
+        QUEUE_STATE["paused"] = bool(paused)
+        _save_queue()
+    WAKEUP_EVENT.set()
+    append_log("INFO", "有声书队列已暂停" if paused else "有声书队列已恢复运行")
+    return bool(paused)
+
+
+def set_low_priority(low_priority: bool) -> bool:
+    with STATE_LOCK:
+        QUEUE_STATE["low_priority"] = bool(low_priority)
+        _save_queue()
+    WAKEUP_EVENT.set()
+    append_log("INFO", "已开启有声书低优先级（其他下载优先）" if low_priority else "已关闭有声书低优先级")
+    return bool(low_priority)
+
+
 def _worker_loop() -> None:
+    global YIELD_REASON
     append_log("INFO", "有声书 / 播客转换调度器已启动")
     while True:
         from app.core.config import is_disk_below_redline
         below, _, _ = is_disk_below_redline()
         if below:
+            YIELD_REASON = "磁盘空间低于红线"
             time.sleep(5.0)
             continue
+        with STATE_LOCK:
+            paused = bool(QUEUE_STATE.get("paused", False))
+            low_pri = bool(QUEUE_STATE.get("low_priority", True))
+            has_pending = bool(QUEUE_STATE["pending"])
+        if has_pending and paused:
+            YIELD_REASON = "已手动暂停"
+            WAKEUP_EVENT.wait(timeout=3.0)
+            WAKEUP_EVENT.clear()
+            continue
+        if has_pending and low_pri:
+            busy = _other_engines_busy()
+            if busy:
+                YIELD_REASON = f"让路中（{busy} 下载优先）"
+                WAKEUP_EVENT.wait(timeout=5.0)
+                WAKEUP_EVENT.clear()
+                continue
+        YIELD_REASON = ""
         task: Optional[Dict[str, Any]] = None
         with STATE_LOCK:
             if QUEUE_STATE["pending"]:
@@ -442,7 +526,23 @@ def _worker_loop() -> None:
         ACTIVE_ABORTED = False
         try:
             kind = task.get("kind", "ytdlp_audio")
-            if kind in {"xiaoyuzhou_episode", "xiaoyuzhou_podcast"}:
+            if kind == "local_file":
+                from . import file_book as fb
+
+                def _on_prog(pct: float, note_txt: str) -> None:
+                    with STATE_LOCK:
+                        if QUEUE_STATE.get("current") and QUEUE_STATE["current"]["id"] == task["id"]:
+                            QUEUE_STATE["current"]["progress"] = pct
+                            QUEUE_STATE["current"]["note"] = note_txt
+
+                ok, note = fb.run_file_to_audiobook(
+                    task,
+                    is_aborted=lambda: ACTIVE_ABORTED,
+                    on_progress=_on_prog,
+                    log_fn=append_log,
+                    wait_hook=_wait_if_paused_or_busy,
+                )
+            elif kind in {"xiaoyuzhou_episode", "xiaoyuzhou_podcast"}:
                 ok, note = _run_xiaoyuzhou(task)
             elif kind == "rss":
                 ok, note = _run_rss(task)

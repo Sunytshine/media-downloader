@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0e1219" />
   <title>MediaDownloader · 媒体下载中心</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=20261225" />
-  <link rel="stylesheet" href="/static/style.css?v=1.26" />
+  <link rel="stylesheet" href="/static/style.css?v=1.33" />
 </head>
 <body>
   <header class="topbar">
@@ -300,9 +300,105 @@
     </div>
 
     <div class="card" style="margin-top:14px">
-      <div class="row-between">
-        <h3>转换队列与历史</h3>
+      <div class="row-between" style="flex-wrap:wrap;gap:8px">
+        <h3>从文件生成有声书（TXT / MD / EPUB / PDF / 音视频）</h3>
         <div class="row-gap">
+          <button id="podPickNasFileBtn" type="button" class="btn btn-secondary btn-sm">选择 NAS 文件</button>
+          <label class="btn btn-secondary btn-sm" style="cursor:pointer;margin:0">
+            上传本地文件
+            <input id="podUploadFileInput" type="file" accept=".txt,.md,.epub,.pdf,.mp4,.mkv,.webm,.avi,.mov,.mp3,.flac,.wav,.m4a,.ogg" class="hidden" />
+          </label>
+        </div>
+      </div>
+      <div class="form-grid" style="margin-top:10px">
+        <label style="grid-column:1 / -1">已选 NAS 文件 / 文件夹路径（或点上方直接上传）
+          <input id="podFilePath" type="text" placeholder="/downloads/...（支持单文件或文件夹）" />
+        </label>
+        <label>文件夹模式（选目录时生效）
+          <select id="podFolderMode">
+            <option value="merge_book">多章节合为同一本（按文件名顺序）</option>
+            <option value="batch_books">多本书依次入队（每文件独立一本）</option>
+          </select>
+        </label>
+        <label>书名 / 专辑名（留空取文件名）
+          <input id="podFileBookName" type="text" placeholder="例如：三体第一部" />
+        </label>
+        <label>合成端（TTS 节点）
+          <select id="podTtsNode">
+            <option value="nas_edge">NAS 内置 edge-tts（默认）</option>
+          </select>
+        </label>
+        <label>音色
+          <div class="row-gap">
+            <select id="podTtsVoice" style="flex:1;min-width:0"></select>
+            <button id="podVoicePreviewBtn" type="button" class="btn btn-secondary btn-sm" title="试听当前音色">试听</button>
+          </div>
+          <audio id="podVoiceAudio" class="hidden" preload="none"></audio>
+        </label>
+        <label>语速
+          <select id="podTtsRate">
+            <option value="-20">0.8x（较慢）</option>
+            <option value="-10">0.9x</option>
+            <option value="0" selected>1.0x（正常）</option>
+            <option value="15">1.15x</option>
+            <option value="25">1.25x（推荐）</option>
+            <option value="50">1.5x（较快）</option>
+          </select>
+        </label>
+        <label>音质 / 体积
+          <select id="podFileBitrate">
+            <option value="64k">省空间 64k（语音推荐·体积最小）</option>
+            <option value="96k" selected>标准 96k（均衡推荐）</option>
+            <option value="128k">高音质 128k</option>
+            <option value="192k">超高 192k（体积较大）</option>
+          </select>
+        </label>
+        <label>章数上限（0=全部章节）
+          <input id="podFileLimit" type="number" min="0" max="5000" value="30" title="填 0 表示生成全部章节" />
+        </label>
+      </div>
+      <div class="row-between" style="margin-top:10px;flex-wrap:wrap;gap:8px">
+        <div class="row-gap" style="flex-wrap:wrap">
+          <label class="check-label"><input type="checkbox" id="podCombineSingle" /> 合并单文件</label>
+          <select id="podMaxFileMb" title="单个合并文件体积上限，超过自动按章节边界分卷" style="width:130px">
+            <option value="100">限 100 MB/卷</option>
+            <option value="200" selected>限 200 MB/卷（推荐）</option>
+            <option value="300">限 300 MB/卷</option>
+            <option value="500">限 500 MB/卷</option>
+            <option value="0">不限单卷体积</option>
+          </select>
+          <span id="podFileStatus" class="muted" style="font-size:12px">校验后自动删分章 · 支持断点续转</span>
+        </div>
+        <button id="podFileConvertBtn" type="button" class="btn btn-primary">开始生成有声书</button>
+      </div>
+
+      <details style="margin-top:10px">
+        <summary class="muted" style="cursor:pointer;font-size:12.5px">配置 PC / 远程 TTS 节点（OpenAI /v1/audio/speech 兼容）</summary>
+        <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px">
+          <label class="check-label"><input type="checkbox" id="podTtsFallback" checked /> 远程节点离线或出错时自动回退 NAS 内置 edge-tts</label>
+          <div class="row-gap" style="flex-wrap:wrap">
+            <input id="podNodeName" type="text" placeholder="节点名（如 PC-Kokoro）" style="width:150px" />
+            <input id="podNodeUrl" type="text" placeholder="http://192.168.1.XX:8880/v1/audio/speech" style="flex:1;min-width:210px" />
+            <input id="podNodeModel" type="text" placeholder="模型（可选 tts-1）" style="width:110px" />
+            <input id="podNodeVoice" type="text" placeholder="默认音色（可选）" style="width:120px" />
+            <button id="podNodeProbeBtn" type="button" class="btn btn-ghost btn-sm">测连通</button>
+            <button id="podNodeAddBtn" type="button" class="btn btn-secondary btn-sm">添加节点</button>
+            <span id="podNodeProbeMsg" class="muted" style="font-size:12px"></span>
+          </div>
+          <div id="podNodesList" class="mini-list"></div>
+        </div>
+      </details>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <div class="row-between" style="flex-wrap:wrap;gap:8px">
+        <div class="row-gap" style="flex-wrap:wrap">
+          <h3 style="margin:0">转换队列与历史</h3>
+          <span id="podYieldTag" class="status-tag hidden"></span>
+        </div>
+        <div class="row-gap" style="flex-wrap:wrap">
+          <label class="check-label" style="font-size:12px" title="检测到其他引擎有下载任务时，有声书在章节间隙自动让路"><input type="checkbox" id="podLowPriorityBox" checked /> 其他下载优先</label>
+          <button id="podPauseBtn" class="btn btn-secondary btn-sm">暂停</button>
           <button id="podClearPendingBtn" class="btn btn-ghost btn-sm">清空待转换</button>
           <button id="podRefreshBtn" class="btn btn-ghost btn-sm">刷新</button>
         </div>
@@ -1131,7 +1227,17 @@
           <strong id="mvTitle">播放预览</strong>
           <span id="mvMeta" class="muted"></span>
         </div>
-        <div class="row-gap">
+        <div class="row-gap" style="flex-wrap:wrap">
+          <select id="mvExtPlayerSel" style="padding:3px 6px;font-size:12px" title="选择外部播放器打开当前文件">
+            <option value="">外部播放...</option>
+            <option value="potplayer">PotPlayer (PC)</option>
+            <option value="vlc">VLC</option>
+            <option value="infuse">Infuse (iOS)</option>
+            <option value="nplayer">nPlayer (iOS)</option>
+            <option value="mx">MX Player (安卓)</option>
+            <option value="copy">复制直链</option>
+          </select>
+          <button id="mvCopySmbBtn" class="btn btn-ghost btn-sm" title="复制 NAS SMB 路径，PC 贴入资源管理器直接用本地软件打开">复制SMB</button>
           <button id="mvCopyUrlBtn" class="btn btn-ghost btn-sm" title="复制直链供外部播放器使用">复制直链</button>
           <a id="mvDownloadBtn" class="btn btn-ghost btn-sm" target="_blank" rel="noopener">新窗口 / 下载</a>
           <button id="mvCloseBtn" class="btn btn-secondary btn-sm">关闭</button>
@@ -1184,7 +1290,18 @@
           <label class="check-label" style="font-size:12px"><input type="checkbox" id="hcpAutoNext" checked /> 自动连播</label>
           <button id="hcpPrevBtn" class="btn btn-ghost btn-sm">上一集</button>
           <button id="hcpNextBtn" class="btn btn-ghost btn-sm">下一集</button>
+          <button id="hcpRotateBtn" class="btn btn-ghost btn-sm" title="切换横屏/竖屏或全屏观看">横竖屏</button>
           <button id="hcpRestartBtn" class="btn btn-ghost btn-sm hidden" title="从头播放本集">重头播</button>
+          <select id="hcpExtPlayerSel" style="padding:3px 6px;font-size:12px" title="使用外部播放器打开当前集">
+            <option value="">外部播放...</option>
+            <option value="potplayer">PotPlayer (PC)</option>
+            <option value="vlc">VLC</option>
+            <option value="infuse">Infuse (iOS)</option>
+            <option value="nplayer">nPlayer (iOS)</option>
+            <option value="mx">MX Player (安卓)</option>
+            <option value="copy">复制直链</option>
+          </select>
+          <button id="hcpExportM3uBtn" class="btn btn-ghost btn-sm" title="导出当前集/已解析集数为 .m3u 播放列表">导出.m3u</button>
         </div>
         <button id="hcpDlBtn" class="btn btn-secondary btn-sm">下载当前季</button>
       </div>
@@ -1194,8 +1311,23 @@
     </div>
   </div>
 
+  <div id="podFilePickerModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card hcp-card" style="width:min(640px,95vw)">
+      <div class="row-between">
+        <div id="podPickerPath" class="hcp-title" style="font-size:13.5px">选择 NAS 文件</div>
+        <div class="row-gap">
+          <select id="podPickerRoot"></select>
+          <button id="podPickerUseDirBtn" class="btn btn-primary btn-sm">选此文件夹</button>
+          <button id="podPickerUpBtn" class="btn btn-ghost btn-sm">上级</button>
+          <button id="podPickerCloseBtn" class="btn btn-ghost btn-sm">关闭</button>
+        </div>
+      </div>
+      <div id="podPickerList" class="mini-list" style="max-height:55vh;overflow-y:auto"></div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
   <script src="/static/hls.min.js?v=1.5.18"></script>
-  <script src="/static/app.js?v=1.26"></script>
+  <script src="/static/app.js?v=1.33"></script>
 </body>
 </html>

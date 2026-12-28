@@ -1243,8 +1243,61 @@ async function podLoadState() {
     const [s, lg] = await Promise.all([api(`${POD_API}/state`), api(`${POD_API}/logs`)]);
     $("podTargetDir").textContent = s.storage.target_dir || "--";
     $("podStorage").textContent = `${s.storage.file_count} 个文件 / ${s.storage.size_text}`;
+    if ($("podPauseBtn")) {
+      $("podPauseBtn").textContent = s.paused ? "继续" : "暂停";
+      $("podPauseBtn").dataset.paused = s.paused ? "1" : "0";
+    }
+    if ($("podLowPriorityBox")) $("podLowPriorityBox").checked = Boolean(s.low_priority !== false);
+    const yt = $("podYieldTag");
+    if (yt) {
+      if (s.yield_reason) {
+        yt.textContent = s.yield_reason;
+        yt.className = "status-tag st-queued";
+        yt.classList.remove("hidden");
+      } else {
+        yt.classList.add("hidden");
+      }
+    }
     renderSubsAndQueue(POD_API, "podSubsList", "podQueueView", "podLogs", "podSubCount", "podLastSync", "podNextSync", "podCancel", s, lg.logs);
   } catch (e) { console.error(e); }
+}
+
+function _toSmbPath(absPath) {
+  const s = String(absPath || "").trim();
+  if (!s) return "";
+  const host = (location && location.hostname) || "192.168.x.x";
+  if (s.startsWith("/downloads/")) return `\\\\${host}\\downloads\\` + s.slice("/downloads/".length).replace(/\//g, "\\");
+  if (s.startsWith("/audiobooks/")) return `\\\\${host}\\audiobooks\\` + s.slice("/audiobooks/".length).replace(/\//g, "\\");
+  return s.replace(/\//g, "\\");
+}
+
+async function _copyTextSafe(text, okMsg = "已复制") {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(okMsg, 2800);
+  } catch {
+    prompt("请手动复制：", text);
+  }
+}
+
+function _launchExternalPlayer(player, url) {
+  if (!url) { toast("暂无可用播放地址"); return; }
+  const full = /^https?:\/\//i.test(url) ? url : (location.origin + url);
+  if (player === "copy") { _copyTextSafe(full, "已复制播放直链"); return; }
+  let href = "";
+  if (player === "potplayer") href = `potplayer://${full}`;
+  else if (player === "vlc") href = `vlc://${full}`;
+  else if (player === "infuse") href = `infuse://x-callback-url/play?url=${encodeURIComponent(full)}`;
+  else if (player === "nplayer") href = full.replace(/^https?:\/\//i, (m) => m.toLowerCase().startsWith("https") ? "nplayer-https://" : "nplayer-http://");
+  else if (player === "mx") href = `intent://${full.replace(/^https?:\/\//i, "")}#Intent;scheme=${full.startsWith("https") ? "https" : "http"};type=video/*;end`;
+  if (href) {
+    const a = document.createElement("a");
+    a.href = href;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast(`已尝试唤起 ${player}（若未安装请先安装或选“复制直链”）`, 3200);
+  }
 }
 
 async function wbLoadState() {
@@ -1767,6 +1820,260 @@ function bindEvents() {
     } catch (e) { toast(e.message, 4500); } finally { btn.disabled = false; }
   };
 
+  // 有声书 / 播客（文件转有声书 + 多节点 TTS）
+  let _podTtsCfg = { nodes: [], edge_voices: [], fallback_to_edge: true };
+  const _podNodeStatus = {}; // id -> { ok, msg }
+
+  const podPlayVoicePreview = () => {
+    const vSel = $("podTtsVoice");
+    const aud = $("podVoiceAudio");
+    const btn = $("podVoicePreviewBtn");
+    if (!vSel || !aud) return;
+    const voice = vSel.value || "zh-CN-XiaoxiaoNeural";
+    const rate = Number(($("podTtsRate") && $("podTtsRate").value) || 0);
+    const nodeId = ($("podTtsNode") && $("podTtsNode").value) || "nas_edge";
+    const qs = new URLSearchParams({ voice, rate: String(rate), node_id: nodeId });
+    try { aud.pause(); } catch {}
+    if (btn) btn.textContent = "试听中...";
+    aud.src = `${POD_API}/tts/preview?${qs.toString()}`;
+    aud.oncanplay = () => { aud.play().catch(() => {}); };
+    aud.onended = () => { if (btn) btn.textContent = "试听"; };
+    aud.onerror = () => {
+      if (btn) btn.textContent = "试听";
+      toast("音色试听失败，请检查网络或代理");
+    };
+    aud.load();
+  };
+
+  const podRenderNodeStatusBadge = (nodeId) => {
+    const st = _podNodeStatus[nodeId];
+    if (!st) return `<span class="status-tag" style="margin-left:6px;opacity:.75">未检测</span>`;
+    if (st.pending) return `<span class="status-tag" style="margin-left:6px">检测中...</span>`;
+    const cls = st.ok ? "st-completed" : "st-failed";
+    const txt = st.ok ? `在线` : `离线`;
+    return `<span class="status-tag ${cls}" style="margin-left:6px" title="${esc(st.msg || "")}">${txt}</span><span class="muted" style="font-size:11.5px;margin-left:4px">${esc(st.msg || "")}</span>`;
+  };
+
+  const podRenderTtsCfg = (cfg) => {
+    _podTtsCfg = cfg || _podTtsCfg;
+    const nodeSel = $("podTtsNode");
+    if (nodeSel) {
+      const prev = nodeSel.value || cfg.default_node_id || "nas_edge";
+      nodeSel.innerHTML = `<option value="nas_edge">NAS 内置 edge-tts（默认）</option>` +
+        (cfg.nodes || []).map((n) => `<option value="${esc(n.id)}">${esc(n.name)}（${esc(n.url.replace(/^https?:\/\//, "").split("/")[0])}）</option>`).join("");
+      nodeSel.value = [...nodeSel.options].some((o) => o.value === prev) ? prev : "nas_edge";
+    }
+    const vSel = $("podTtsVoice");
+    if (vSel && Array.isArray(cfg.edge_voices)) {
+      const prevV = vSel.value || cfg.default_voice || "zh-CN-XiaoxiaoNeural";
+      vSel.innerHTML = cfg.edge_voices.map((v) => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join("");
+      vSel.value = [...vSel.options].some((o) => o.value === prevV) ? prevV : "zh-CN-XiaoxiaoNeural";
+      vSel.onchange = podPlayVoicePreview;
+    }
+    if ($("podVoicePreviewBtn")) $("podVoicePreviewBtn").onclick = podPlayVoicePreview;
+    if ($("podTtsFallback")) $("podTtsFallback").checked = Boolean(cfg.fallback_to_edge !== false);
+    if ($("podFileBitrate") && cfg.default_bitrate) $("podFileBitrate").value = cfg.default_bitrate;
+    const listBox = $("podNodesList");
+    if (listBox) {
+      const nodes = cfg.nodes || [];
+      if (!nodes.length) {
+        listBox.innerHTML = `<div class="muted" style="font-size:12px">暂无远程节点，默认使用 NAS 内置 edge-tts</div>`;
+      } else {
+        listBox.innerHTML = nodes.map((n, idx) => `<div class="mini-row" style="gap:6px;flex-wrap:wrap">
+          <div style="flex:1;min-width:0"><strong>${esc(n.name)}</strong> <span class="muted">${esc(n.url)}</span>${podRenderNodeStatusBadge(n.id)}</div>
+          <div class="row-gap">
+            <button type="button" class="btn btn-ghost btn-sm" data-pnode-probe="${idx}">测连通</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-pnode-del="${idx}">删除</button>
+          </div>
+        </div>`).join("");
+        listBox.querySelectorAll("[data-pnode-probe]").forEach((b) => {
+          b.onclick = async () => {
+            const n = nodes[Number(b.dataset.pnodeProbe)];
+            if (!n) return;
+            _podNodeStatus[n.id] = { pending: true };
+            podRenderTtsCfg(_podTtsCfg);
+            try {
+              const r = await api(`${POD_API}/tts/probe`, { method: "POST", body: JSON.stringify({ url: n.url }) });
+              _podNodeStatus[n.id] = { ok: Boolean(r.ok), msg: r.message || (r.ok ? "在线" : "不可用") };
+              podRenderTtsCfg(_podTtsCfg);
+              toast(`${n.name}: ${r.message}`, 3500);
+            } catch (e) {
+              _podNodeStatus[n.id] = { ok: false, msg: e.message || "检测失败" };
+              podRenderTtsCfg(_podTtsCfg);
+              toast(e.message, 4000);
+            }
+          };
+        });
+        listBox.querySelectorAll("[data-pnode-del]").forEach((b) => {
+          b.onclick = async () => {
+            const idx = Number(b.dataset.pnodeDel);
+            const nextNodes = nodes.filter((_, i) => i !== idx);
+            const saved = await api(`${POD_API}/tts/config`, { method: "POST", body: JSON.stringify({ nodes: nextNodes }) });
+            podRenderTtsCfg(saved);
+            toast("已删除节点");
+          };
+        });
+      }
+    }
+  };
+  const podLoadTtsCfg = async () => {
+    try { const cfg = await api(`${POD_API}/tts/config`); podRenderTtsCfg(cfg); } catch {}
+  };
+  podLoadTtsCfg();
+
+  if ($("podTtsFallback")) {
+    $("podTtsFallback").onchange = async () => {
+      try {
+        await api(`${POD_API}/tts/config`, { method: "POST", body: JSON.stringify({ fallback_to_edge: $("podTtsFallback").checked }) });
+        toast("已保存回退设置");
+      } catch (e) { toast(e.message); }
+    };
+  }
+  if ($("podNodeProbeBtn")) {
+    $("podNodeProbeBtn").onclick = async () => {
+      const u = $("podNodeUrl").value.trim();
+      const msgEl = $("podNodeProbeMsg");
+      if (!u) { toast("请先填节点地址"); return; }
+      if (msgEl) { msgEl.textContent = "检测中..."; msgEl.style.color = ""; }
+      try {
+        const r = await api(`${POD_API}/tts/probe`, { method: "POST", body: JSON.stringify({ url: u }) });
+        if (msgEl) { msgEl.textContent = r.ok ? `在线 · ${r.message}` : `离线 · ${r.message}`; msgEl.style.color = r.ok ? "var(--ok)" : "var(--danger, #f87171)"; }
+        toast(r.message, 3500);
+      } catch (e) {
+        if (msgEl) { msgEl.textContent = `离线 · ${e.message}`; msgEl.style.color = "var(--danger, #f87171)"; }
+        toast(e.message, 4000);
+      }
+    };
+  }
+  if ($("podNodeAddBtn")) {
+    $("podNodeAddBtn").onclick = async () => {
+      const u = $("podNodeUrl").value.trim();
+      if (!u) { toast("请先填节点地址"); return; }
+      const nextNodes = [...(_podTtsCfg.nodes || []), {
+        id: "node_" + Date.now().toString(36),
+        name: $("podNodeName").value.trim() || "PC 语音节点",
+        url: u,
+        model: $("podNodeModel").value.trim() || "tts-1",
+        voice: $("podNodeVoice").value.trim(),
+      }];
+      try {
+        const saved = await api(`${POD_API}/tts/config`, { method: "POST", body: JSON.stringify({ nodes: nextNodes }) });
+        podRenderTtsCfg(saved);
+        $("podNodeName").value = ""; $("podNodeUrl").value = ""; $("podNodeModel").value = ""; $("podNodeVoice").value = "";
+        toast("已添加 TTS 节点");
+      } catch (e) { toast(e.message, 4000); }
+    };
+  }
+  if ($("podFileConvertBtn")) {
+    $("podFileConvertBtn").onclick = async () => {
+      const sp = $("podFilePath").value.trim();
+      if (!sp) { toast("请先选择 NAS 文件或直接上传本地文件"); return; }
+      const btn = $("podFileConvertBtn"); btn.disabled = true;
+      try {
+        const r = await api(`${POD_API}/files/convert`, {
+          method: "POST",
+          body: JSON.stringify({
+            source_path: sp,
+            book_name: $("podFileBookName").value.trim(),
+            folder_mode: $("podFolderMode") ? $("podFolderMode").value : "merge_book",
+            combine_single: Boolean($("podCombineSingle") && $("podCombineSingle").checked),
+            max_file_mb: Number(($("podMaxFileMb") && $("podMaxFileMb").value) || 200),
+            audio_format: $("podFormat").value,
+            bitrate: $("podFileBitrate").value,
+            node_id: $("podTtsNode").value,
+            voice: $("podTtsVoice").value,
+            rate: Number($("podTtsRate").value || 0),
+            limit: $("podFileLimit").value === "" ? 30 : Math.max(0, Number($("podFileLimit").value)),
+          }),
+        });
+        toast(r.mode === "batch_books" ? `已依次入队 ${r.added} 本有声书` : "已加入有声书转换队列");
+        podLoadState(); refreshHealth();
+      } catch (e) { toast(e.message, 4500); } finally { btn.disabled = false; }
+    };
+  }
+  if ($("podUploadFileInput")) {
+    $("podUploadFileInput").onchange = async (ev) => {
+      const f = ev.target.files && ev.target.files[0];
+      if (!f) return;
+      const fd = new FormData();
+      fd.append("file", f);
+      fd.append("book_name", $("podFileBookName").value.trim());
+      fd.append("audio_format", $("podFormat").value);
+      fd.append("bitrate", $("podFileBitrate").value);
+      fd.append("node_id", $("podTtsNode").value);
+      fd.append("voice", $("podTtsVoice").value);
+      fd.append("rate", String($("podTtsRate").value || 0));
+      fd.append("limit", String($("podFileLimit").value === "" ? 30 : Math.max(0, Number($("podFileLimit").value))));
+      fd.append("combine_single", String(Boolean($("podCombineSingle") && $("podCombineSingle").checked)));
+      fd.append("max_file_mb", String(($("podMaxFileMb") && $("podMaxFileMb").value) || 200));
+      toast(`正在上传 ${f.name} 并加入转换队列...`, 4000);
+      try {
+        const res = await fetch(`${POD_API}/files/upload`, { method: "POST", body: fd });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.detail || "上传失败");
+        $("podFilePath").value = d.uploaded_path || "";
+        toast(`已上传并入队: ${f.name}`);
+        podLoadState(); refreshHealth();
+      } catch (e) { toast(e.message, 4500); }
+      ev.target.value = "";
+    };
+  }
+
+  // NAS 文件选择弹窗（复用 /api/media/roots 与 /api/media/list）
+  const _podPicker = { root: "downloads", rel: "", parent: "" };
+  const podLoadPicker = async () => {
+    const qs = new URLSearchParams({ root: _podPicker.root, path: _podPicker.rel });
+    const d = await api(`/api/media/list?${qs.toString()}`);
+    _podPicker.parent = d.parent || "";
+    _podPicker.curAbs = d.abs_path || "";
+    $("podPickerPath").textContent = d.abs_path || (_podPicker.rel || "/");
+    const box = $("podPickerList");
+    const entries = (d.entries || []).filter((e) => e.is_dir || /\.(txt|md|epub|pdf|mp4|mkv|webm|avi|mov|m4v|ts|mp3|flac|wav|m4a|ogg)$/i.test(e.name));
+    if (!entries.length) { box.innerHTML = `<div class="muted">此目录无可选文件</div>`; return; }
+    box.innerHTML = entries.map((e, i) => `<div class="mini-row" style="cursor:pointer" data-pk-i="${i}">
+      <span>${e.is_dir ? "📁" : "📄"} ${esc(e.name)}</span>
+      <span class="muted">${e.is_dir ? "进入" : fmtSize(e.size)}</span>
+    </div>`).join("");
+    box.querySelectorAll("[data-pk-i]").forEach((row) => {
+      row.onclick = () => {
+        const e = entries[Number(row.dataset.pkI)];
+        if (e.is_dir) { _podPicker.rel = e.rel_path || `${_podPicker.rel}/${e.name}`.replace(/^\/+/, ""); podLoadPicker(); }
+        else {
+          $("podFilePath").value = e.abs_path || `${d.abs_path.replace(/\/+$/, "")}/${e.name}`;
+          $("podFilePickerModal").classList.add("hidden");
+          toast(`已选择: ${e.name}`);
+        }
+      };
+    });
+  };
+  if ($("podPickNasFileBtn")) {
+    $("podPickNasFileBtn").onclick = async () => {
+      try {
+        const rr = await api("/api/media/roots");
+        const roots = rr.roots || [];
+        const sel = $("podPickerRoot");
+        sel.innerHTML = roots.map((r) => `<option value="${esc(r.id)}">${esc(r.label || r.id)}</option>`).join("");
+        _podPicker.root = sel.value || "downloads";
+        _podPicker.rel = "";
+        sel.onchange = () => { _podPicker.root = sel.value; _podPicker.rel = ""; podLoadPicker(); };
+        $("podPickerUpBtn").onclick = () => { _podPicker.rel = _podPicker.parent || ""; podLoadPicker(); };
+        if ($("podPickerUseDirBtn")) {
+          $("podPickerUseDirBtn").onclick = () => {
+            if (_podPicker.curAbs) {
+              $("podFilePath").value = _podPicker.curAbs;
+              $("podFilePickerModal").classList.add("hidden");
+              toast(`已选择文件夹: ${_podPicker.curAbs}`);
+            }
+          };
+        }
+        $("podPickerCloseBtn").onclick = () => $("podFilePickerModal").classList.add("hidden");
+        $("podFilePickerModal").onclick = (e) => { if (e.target === $("podFilePickerModal")) $("podFilePickerModal").classList.add("hidden"); };
+        $("podFilePickerModal").classList.remove("hidden");
+        await podLoadPicker();
+      } catch (e) { toast(e.message, 4000); }
+    };
+  }
+
   // 有声书 / 播客
   const podRunSearch = async () => {
     const kw = String(($("podSearchKw") && $("podSearchKw").value) || "").trim();
@@ -1865,6 +2172,21 @@ function bindEvents() {
     } catch (e) { toast(e.message, 4000); }
   };
   $("podSyncNowBtn").onclick = async () => { const r = await api(`${POD_API}/subscriptions/sync-now`, { method: "POST" }); toast(`已触发同步，入队 ${r.enqueued} 项`); podLoadState(); };
+  if ($("podPauseBtn")) {
+    $("podPauseBtn").onclick = async () => {
+      const curPaused = $("podPauseBtn").dataset.paused === "1";
+      await api(`${POD_API}/queue/pause`, { method: "POST", body: JSON.stringify({ paused: !curPaused }) });
+      toast(!curPaused ? "已暂停有声书队列" : "已恢复有声书队列");
+      podLoadState();
+    };
+  }
+  if ($("podLowPriorityBox")) {
+    $("podLowPriorityBox").onchange = async () => {
+      await api(`${POD_API}/queue/priority`, { method: "POST", body: JSON.stringify({ low_priority: $("podLowPriorityBox").checked }) });
+      toast($("podLowPriorityBox").checked ? "已开启其他下载优先" : "已关闭其他下载优先");
+      podLoadState();
+    };
+  }
   $("podClearPendingBtn").onclick = async () => { await api(`${POD_API}/queue/clear`, { method: "POST" }); podLoadState(); };
   $("podRefreshBtn").onclick = podLoadState;
   $("podClearLogsBtn").onclick = async () => { await api(`${POD_API}/logs/clear`, { method: "POST" }); podLoadState(); };
@@ -2680,12 +3002,22 @@ function mfBindEvents() {
   if ($("mvCopyUrlBtn")) {
     $("mvCopyUrlBtn").onclick = async () => {
       if (!mvState.currentUrl) return;
-      try {
-        await navigator.clipboard.writeText(mvState.currentUrl);
-        toast("已复制直链，可粘贴至外部播放器打开", 3000);
-      } catch {
-        prompt("请手动复制直链：", mvState.currentUrl);
-      }
+      _copyTextSafe(mvState.currentUrl, "已复制直链，可粘贴至外部播放器打开");
+    };
+  }
+  if ($("mvCopySmbBtn")) {
+    $("mvCopySmbBtn").onclick = () => {
+      const cur = (mvState.items || [])[mvState.idx];
+      const abs = (cur && cur.abs_path) || "";
+      if (!abs) { toast("当前文件无 SMB 路径"); return; }
+      _copyTextSafe(_toSmbPath(abs), "已复制 SMB 路径，可贴入资源管理器直接用本地软件打开");
+    };
+  }
+  if ($("mvExtPlayerSel")) {
+    $("mvExtPlayerSel").onchange = () => {
+      const p = $("mvExtPlayerSel").value;
+      $("mvExtPlayerSel").value = "";
+      if (p && mvState.currentUrl) _launchExternalPlayer(p, mvState.currentUrl);
     };
   }
   if ($("mvPrevBtn")) {
@@ -2915,7 +3247,53 @@ function _hcpSetOverlay(text) {
   else { el.classList.remove("hidden"); el.textContent = text; }
 }
 
+function _hcpExitForceLandscape() {
+  const wrap = document.querySelector(".hcp-video-wrap");
+  if (wrap) wrap.classList.remove("hcp-force-landscape");
+  const ex = document.getElementById("hcpRotateExitBtn");
+  if (ex) ex.remove();
+}
+
+async function _hcpToggleRotate() {
+  const wrap = document.querySelector(".hcp-video-wrap");
+  if (!wrap) return;
+  // 若已处于 CSS 旋转横屏，直接退出
+  if (wrap.classList.contains("hcp-force-landscape")) {
+    _hcpExitForceLandscape();
+    return;
+  }
+  // 优先尝试原生全屏 + 方向锁定（安卓 Chrome / Edge 完美体验）
+  if (document.fullscreenElement) {
+    try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch {}
+    try { await document.exitFullscreen(); } catch {}
+    return;
+  }
+  if (wrap.requestFullscreen && screen.orientation && screen.orientation.lock) {
+    try {
+      await wrap.requestFullscreen();
+      await screen.orientation.lock("landscape");
+      return;
+    } catch {
+      try { if (document.fullscreenElement) await document.exitFullscreen(); } catch {}
+    }
+  }
+  // 降级方案：iOS Safari / 不支持方向锁定的浏览器使用 CSS 横屏旋转
+  wrap.classList.add("hcp-force-landscape");
+  if (!document.getElementById("hcpRotateExitBtn")) {
+    const b = document.createElement("button");
+    b.id = "hcpRotateExitBtn";
+    b.type = "button";
+    b.className = "hcp-rotate-exit";
+    b.textContent = "退出横屏";
+    b.onclick = _hcpExitForceLandscape;
+    document.body.appendChild(b);
+  }
+}
+
 function _hcpCloseModal() {
+  _hcpExitForceLandscape();
+  try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch {}
+  try { if (document.fullscreenElement) document.exitFullscreen(); } catch {}
   _hcpSaveProgress(true);
   if (hcpState.saveTimer) { clearInterval(hcpState.saveTimer); hcpState.saveTimer = null; }
   _hcpDestroyHls();
@@ -3145,6 +3523,50 @@ async function hcOpenPlayerModal(item) {
   modal.onclick = (e) => { if (e.target === modal) _hcpCloseModal(); };
   $("hcpPrevBtn").onclick = () => { if (hcpState.curEpIdx > 0) _hcpPlayEpisode(hcpState.curEpIdx - 1, 0); };
   $("hcpNextBtn").onclick = () => { if (hcpState.curEpIdx + 1 < hcpState.episodes.length) _hcpPlayEpisode(hcpState.curEpIdx + 1, 0); };
+  if ($("hcpRotateBtn")) $("hcpRotateBtn").onclick = _hcpToggleRotate;
+  if ($("hcpExtPlayerSel")) {
+    $("hcpExtPlayerSel").onchange = () => {
+      const p = $("hcpExtPlayerSel").value;
+      $("hcpExtPlayerSel").value = "";
+      if (!p) return;
+      const cur = hcpState.item;
+      const ep = (hcpState.episodes || [])[hcpState.curEpIdx];
+      if (!cur || !ep) return;
+      const key = `${cur.provider_id}|${cur.item_id}|${ep.index || (hcpState.curEpIdx + 1)}`;
+      const info = hcpState.prefetch[key];
+      if (!info || !info.stream_url) { toast("当前集尚未解析完成，请稍候"); return; }
+      _launchExternalPlayer(p, info.stream_url);
+    };
+  }
+  if ($("hcpExportM3uBtn")) {
+    $("hcpExportM3uBtn").onclick = () => {
+      const cur = hcpState.item;
+      if (!cur) return;
+      const lines = ["#EXTM3U"];
+      for (const ep of (hcpState.episodes || [])) {
+        const key = `${cur.provider_id}|${cur.item_id}|${ep.index}`;
+        const info = hcpState.prefetch[key];
+        if (!info || !info.stream_url) continue;
+        const full = /^https?:\/\//i.test(info.stream_url) ? info.stream_url : (location.origin + info.stream_url);
+        lines.push(`#EXTINF:-1,${cur.title} - ${ep.title || `第${ep.episode_number}集`}`);
+        lines.push(full);
+      }
+      if (lines.length <= 1) { toast("暂无已解析的集数可导出"); return; }
+      const blob = new Blob([lines.join("\n") + "\n"], { type: "audio/x-mpegurl;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `${(cur.title || "playlist").replace(/[\\/:*?"<>|]/g, "_")}.m3u`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      toast(`已导出 .m3u（含 ${(lines.length - 1) / 2} 集已解析地址）`);
+    };
+  }
+  document.onkeydown = (ev) => {
+    if (ev.key === "Escape" && !$("hcPlayerModal").classList.contains("hidden")) {
+      _hcpCloseModal();
+    }
+  };
   if ($("hcpRestartBtn")) {
     $("hcpRestartBtn").onclick = () => {
       const v = $("hcpVideo");
