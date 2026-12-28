@@ -274,6 +274,10 @@ def _parse_huangguo_cards(
     for m in _CARD_LINK_RE.finditer(raw_html):
         _, vid, inner = m.group(1), m.group(2), m.group(3)
         full_tag = m.group(0)
+        # 跳过顶部搜索下拉热搜建议链接（如 class="hg-search-suggest__hot-title"）
+        tag_head = full_tag.split(">", 1)[0].lower()
+        if "search-suggest" in tag_head or "hot-title" in tag_head:
+            continue
 
         # 提取封面（严格优先懒加载 data-original/data-src，并跳过占位图）
         cover = ""
@@ -302,7 +306,7 @@ def _parse_huangguo_cards(
             if txt:
                 title = txt[:100]
 
-        if not title:
+        if not title or title in ("立即观看", "马上观看", "开始观看", "查看详情", "点击观看"):
             continue
 
         # 提取集数/角标信息：优先卡片自身 <a> 内部，其次截断到下一张卡片边界前查找，避免串卡
@@ -352,7 +356,11 @@ def _parse_huangguo_cards(
                 "media_type": "movie",
                 "category_title": category_title,
             }
-    return list(by_id.values())
+    cards = list(by_id.values())
+    # 若页面存在正常带封面卡片，剔除既无封面又无集数的纯文字幽灵链接
+    if any(c["poster_url"] for c in cards):
+        cards = [c for c in cards if c["poster_url"] or c["remark"]]
+    return cards
 
 
 def _build_huangguo_path(category_id: str, page: int) -> str:
