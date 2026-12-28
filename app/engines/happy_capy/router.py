@@ -483,6 +483,32 @@ async def _find_series_seasons_core(
         if found_nums and found_nums[0] == 1 and len(found_nums) >= found_nums[-1]:
             break
 
+    # 若已找到多季但中间存在断季（如发现 S01 和 S03，缺失 S02），定向补搜缺失季号还原真名
+    _found_nums = sorted(set(
+        n for n in (parse_season_info(str(v.get("title") or "")).get("season_num", 0) for v in by_id.values()) if n > 0
+    ))
+    if _found_nums:
+        _cn_num_map = {1: "一", 2: "二", 3: "三", 4: "四", 5: "五", 6: "六", 7: "七", 8: "八", 9: "九", 10: "十"}
+        _gaps = [n for n in range(1, max(_found_nums) + 1) if n not in _found_nums][:3]
+        for gn in _gaps:
+            cn = _cn_num_map.get(gn, str(gn))
+            for gap_kw in (f"{target_base}第{cn}季",):
+                try:
+                    res = await client.search_one(provider_id, ptitle, gap_kw, page=1, timeout=10.0, proxy_url=proxy_url)
+                    for it in (res.get("items") or []):
+                        iid = str(it.get("item_id") or "")
+                        cand_title = str(it.get("title") or "")
+                        if not iid or not matches_series_base(cand_title, target_base, short_kw):
+                            continue
+                        if iid in by_id:
+                            prev_t = str(by_id[iid].get("title") or "")
+                            if len(cand_title) > len(prev_t):
+                                by_id[iid]["title"] = cand_title
+                        else:
+                            by_id[iid] = it
+                except Exception:
+                    pass
+
     # 交叉校验：若短关键词返回了真实原名，且与主剧名不匹配（剔除红果长关键词“套同名”的异剧）
     if short_real_titles:
         for iid in list(by_id.keys()):
