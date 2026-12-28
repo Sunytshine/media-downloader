@@ -19,9 +19,54 @@
 
 支持 `linux/amd64` 与 `linux/arm64`，镜像地址：**`ghcr.io/blusky0/media-downloader:latest`**。
 
+将以下内容保存为 `docker-compose.yml`（按需修改挂载目录与可选环境变量）：
+
+```yaml
+services:
+  media-downloader:
+    image: ghcr.io/blusky0/media-downloader:latest
+    container_name: media-downloader
+    restart: always
+    ports:
+      - "8791:8791"
+    environment:
+      - TZ=Asia/Shanghai
+      - CONFIG_ROOT=/config
+      - DOWNLOAD_ROOT=/downloads
+      - AUDIOBOOK_ROOT=/audiobooks
+      # 可选：局域网代理（无需代理留空即可）
+      - DEFAULT_PROXY_URL=
+      - DEFAULT_SOCKS5_PROXY=
+      # 可选：外部服务默认地址（均可在网页设置中修改）
+      - DEFAULT_WIDGETS_URL=
+      - DEFAULT_COOKIECLOUD_URL=
+      - DEFAULT_COOKIECLOUD_UUID=
+      - TIKTOK_DOWNLOADER_URL=http://tiktok-downloader:5555
+    volumes:
+      - ./config/media_downloader:/config/media_downloader
+      - ./config/happy_capy:/config/happy_capy
+      - ./config/gallery_dl:/config/gallery_dl
+      - ./downloads:/downloads
+      - ./audiobooks:/audiobooks
+    depends_on:
+      - tiktok-downloader
+
+  # 可选：抖音 / TikTok 伴生解析服务（不需要时可连同上方 depends_on 一并删除）
+  tiktok-downloader:
+    image: joeanamier/tiktok-downloader:latest
+    container_name: tiktok-downloader
+    restart: always
+    ports:
+      - "5555:5555"
+    environment:
+      - TZ=Asia/Shanghai
+    volumes:
+      - ./config/tiktok_downloader:/app/Volume
+```
+
+启动服务：
+
 ```bash
-mkdir -p media-downloader && cd media-downloader
-# 准备 docker-compose.yml（按需修改挂载路径）
 docker compose up -d
 ```
 
