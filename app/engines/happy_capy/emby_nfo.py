@@ -43,14 +43,44 @@ def _extract_poster_from_video(video_file: Path, target: Path) -> bool:
     return False
 
 
+def _is_jpeg_bytes(data: bytes) -> bool:
+    return len(data) >= 3 and data[:3] == b"\xff\xd8\xff"
+
+
+def _save_as_jpeg(data: bytes, target: Path) -> bool:
+    """确保落盘的 poster.jpg 为真正的标准 JPEG（自动将 HEIC/AVIF/WEBP/PNG 转码）。"""
+    if _is_jpeg_bytes(data):
+        tmp = target.with_name(f".{target.stem}_tmp.jpg")
+        tmp.write_bytes(data)
+        tmp.replace(target)
+        return True
+    src_tmp = target.with_name(f".{target.stem}_raw.img")
+    out_tmp = target.with_name(f".{target.stem}_tmp.jpg")
+    try:
+        src_tmp.write_bytes(data)
+        proc = subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-i", str(src_tmp), "-frames:v", "1", "-f", "image2", "-q:v", "2", str(out_tmp)],
+            capture_output=True, timeout=20,
+        )
+        if proc.returncode == 0 and out_tmp.exists() and out_tmp.stat().st_size > 2048:
+            out_tmp.replace(target)
+            return True
+    except Exception:
+        pass
+    finally:
+        src_tmp.unlink(missing_ok=True)
+        out_tmp.unlink(missing_ok=True)
+    return False
+
+
 def _download_poster_if_missing(
     poster_url: str,
     target: Path,
     proxy_url: str = "",
     fallback_video: Path | None = None,
 ) -> bool:
-    """尝试拉取剧集真实封面到 poster.jpg；拦截占位图，失败/无效时自动用视频抽帧兜底。"""
-    if target.exists() and target.stat().st_size >= _MIN_REAL_POSTER_BYTES:
+    """尝试拉取剧集真实封面到标准 JPEG poster.jpg；拦截占位图，失败/无效时自动用视频抽帧兜底。"""
+    if target.exists() and target.stat().st_size >= _MIN_REAL_POSTER_BYTES and _is_jpeg_bytes(target.read_bytes()[:4]):
         return True
     url = (poster_url or "").strip()
     low_url = url.lower()
@@ -68,14 +98,11 @@ def _download_poster_if_missing(
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
             with opener.open(req, timeout=10) as resp:
                 data = resp.read(5 * 1024 * 1024)
-            if len(data) >= _MIN_REAL_POSTER_BYTES:
-                tmp = target.with_suffix(".jpg.tmp")
-                tmp.write_bytes(data)
-                tmp.replace(target)
+            if len(data) >= _MIN_REAL_POSTER_BYTES and _save_as_jpeg(data, target):
                 return True
         except Exception:
             pass
-    # 封面缺失 / 拉取失败 / 命中占位图 -> 用视频真实画面抽帧兜底
+    # 封面缺失 / 拉取失败 / 命中占位图 / 无法转码 -> 用视频真实画面抽帧兜底
     if fallback_video is not None:
         return _extract_poster_from_video(fallback_video, target)
     return False
