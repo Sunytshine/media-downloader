@@ -50,7 +50,7 @@ DEFAULT_GLOBAL_SETTINGS: dict[str, Any] = {
     "hc_batch_soft_limit": 200,
     "hc_min_free_gb": 100,
     "global_min_free_gb": 100,
-    "hc_folder_template": "provider_category",
+    "hc_folder_template": "provider",
     "generic_max_concurrent": 2,
     "generic_default_proxy": True,
     "generic_subdir": "通用",

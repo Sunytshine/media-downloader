@@ -423,12 +423,15 @@ class DownloadManager:
                         )
                         return
 
-                target_file = unique_dest_path(out_dir, show_name, ".mp4")
+                # 单部视频也统一归入 HappyCapy/<组件名>/，不再按热播榜/推荐最新拆分
+                single_dir = DOWNLOAD_DIR / sanitize_name(provider_title, 60)
+                single_dir.mkdir(parents=True, exist_ok=True)
+                target_file = unique_dest_path(single_dir, show_name, ".mp4")
                 final_file = await self._download_single_stream(
-                    tid, ep["url"], ep["headers"], out_dir, target_file.stem, threads, proxy_url
+                    tid, ep["url"], ep["headers"], single_dir, target_file.stem, threads, proxy_url
                 )
                 size = final_file.stat().st_size
-                final_file = consolidate_same_title(out_dir, show_name, track_file=final_file) or final_file
+                final_file = consolidate_same_title(single_dir, show_name, track_file=final_file) or final_file
                 try:
                     from .emby_nfo import write_hc_movie_nfo
                     await asyncio.to_thread(
@@ -454,9 +457,11 @@ class DownloadManager:
                 )
                 return
 
-            # 多集模式：多季短剧自动归档至 `主剧名/Season XX/`（绝不跨季混放）
+            # 多集模式：统一按 Emby 标准归档至 `HappyCapy/<组件名>/<主剧名>/Season XX/`（绝不按热播榜/推荐最新等榜单拆分）
             from .seasons import parse_season_info
             sinfo = parse_season_info(title)
+            series_root = DOWNLOAD_DIR / sanitize_name(provider_title, 60)
+            series_root.mkdir(parents=True, exist_ok=True)
             done_rec = get_downloaded_record(provider_id, item_id)
             if done_rec and Path(str(done_rec.get("file_path") or "")).is_dir():
                 series_dir = Path(str(done_rec["file_path"]))
@@ -464,10 +469,13 @@ class DownloadManager:
                 series_dir = Path(str(task["file_path"]))
             elif sinfo["is_multi_season"]:
                 folder_base = sinfo.get("canonical_base") or sinfo["base_title"]
-                base_dir = out_dir / sanitize_name(folder_base, 80)
+                base_dir = series_root / sanitize_name(folder_base, 80)
                 series_dir = base_dir / sinfo["season_folder"]
             else:
-                series_dir = unique_dir_path(out_dir, show_name)
+                # 无季号剧集也统一归入 `主剧名/Season 01/`，便于后续出第二季/多季时自动并入同一主剧目录
+                folder_base = sinfo.get("canonical_base") or sinfo["base_title"] or show_name
+                base_dir = series_root / sanitize_name(folder_base, 80)
+                series_dir = base_dir / "Season 01"
             series_dir.mkdir(parents=True, exist_ok=True)
             total_eps = len(episodes)
             total_size = 0
@@ -577,8 +585,8 @@ class DownloadManager:
 
                 try:
                     from .emby_nfo import write_hc_series_nfo
-                    show_dir = series_dir.parent if sinfo["is_multi_season"] else series_dir
-                    show_title = (sinfo.get("canonical_base") or sinfo["base_title"]) if sinfo["is_multi_season"] else title
+                    show_dir = series_dir.parent if series_dir.name.lower().startswith("season ") else series_dir
+                    show_title = (sinfo.get("canonical_base") or sinfo["base_title"]) if sinfo["is_multi_season"] else (sinfo.get("canonical_base") or title)
                     s_num = int(sinfo.get("season_num") or 1)
                     await asyncio.to_thread(
                         write_hc_series_nfo,
