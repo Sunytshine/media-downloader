@@ -84,6 +84,7 @@ def upsert_cat_sub(payload: dict[str, Any]) -> dict[str, Any]:
             "min_episodes": max(0, int(payload.get("min_episodes") or 0)),
             "merge_mode": mode,
             "merge_value": max(1, min(int(payload.get("merge_value") or 60), 5000)),
+            "max_file_mb": max(0, min(int(payload.get("max_file_mb") or 0), 102400)),
             "enabled": bool(payload.get("enabled", True)),
             "last_run_at": int(existing.get("last_run_at") or 0) if existing else 0,
             "last_enqueued": int(existing.get("last_enqueued") or 0) if existing else 0,
@@ -141,6 +142,7 @@ async def run_cat_sub(sub_id: str) -> dict[str, Any]:
     mode = str(sub.get("merge_mode") or "duration")
     merge_enabled = mode != "none"
     merge_val = max(1, int(sub.get("merge_value") or 60))
+    max_file_mb = max(0, min(int(sub.get("max_file_mb") or 0), 102400))
 
     enqueued = 0
     seen: set[str] = set()
@@ -173,6 +175,7 @@ async def run_cat_sub(sub_id: str) -> dict[str, Any]:
                 "merge_mode": mode if merge_enabled else "duration",
                 "merge_value": merge_val,
                 "merge_minutes": merge_val if mode == "duration" else 60,
+                "max_file_mb": max_file_mb,
                 "max_episodes": 0,
             })
             if reason in ("enqueued", "requeued"):

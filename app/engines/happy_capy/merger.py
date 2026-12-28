@@ -94,38 +94,46 @@ def _group_episodes(
     probed: list[dict[str, Any]],
     merge_mode: str = "duration",
     merge_value: int = 60,
+    max_file_mb: int = 0,
 ) -> list[list[dict[str, Any]]]:
-    """按打包模式（duration / episodes / season）+ 编码签名兼容性将有序分集分组。"""
+    """按打包模式（duration / episodes / season）+ 单卷体积上限 + 编码签名兼容性分组（严禁跨季）。"""
     mode = (merge_mode or "duration").strip().lower()
     val = max(1, int(merge_value or 60))
     target_sec = val * 60.0
+    max_bytes = max(0, int(max_file_mb or 0)) * 1024 * 1024
     groups: list[list[dict[str, Any]]] = []
     cur: list[dict[str, Any]] = []
     cur_dur = 0.0
+    cur_size = 0
     cur_sig: Any = None
 
     for item in probed:
+        item_size = int(item.get("size") or 0)
         if not cur:
             cur = [item]
             cur_dur = item["duration"]
+            cur_size = item_size
             cur_sig = item["signature"]
             continue
         # 编码参数变化时强制切分新卷，避免 concat copy 花屏或音画不同步
         sig_changed = item["signature"] != cur_sig
+        size_exceeded = max_bytes > 0 and (cur_size + item_size) > max_bytes
         if mode == "season":
-            need_split = sig_changed
+            need_split = sig_changed or size_exceeded
         elif mode == "episodes":
-            need_split = sig_changed or (len(cur) >= val)
+            need_split = sig_changed or size_exceeded or (len(cur) >= val)
         else:  # duration
-            need_split = sig_changed or ((cur_dur + item["duration"]) > target_sec)
+            need_split = sig_changed or size_exceeded or ((cur_dur + item["duration"]) > target_sec)
         if need_split:
             groups.append(cur)
             cur = [item]
             cur_dur = item["duration"]
+            cur_size = item_size
             cur_sig = item["signature"]
         else:
             cur.append(item)
             cur_dur += item["duration"]
+            cur_size += item_size
     if cur:
         groups.append(cur)
     return groups
@@ -184,8 +192,9 @@ def merge_season_dir(
     ffmpeg_timeout: float = 600.0,
     merge_mode: str = "duration",
     merge_value: int | None = None,
+    max_file_mb: int = 0,
 ) -> dict[str, Any]:
-    """对单个季目录内的 E01.mp4... 分集执行无损合并，支持按时长 / 按集数 / 整季合一。"""
+    """对单个季目录内的 E01.mp4... 分集执行无损合并，支持按时长 / 按集数 / 整季合一及单卷体积上限分卷。"""
     if not season_dir.is_dir():
         return {"ok": False, "error": f"目录不存在: {season_dir}", "merged_groups": []}
     eff_mode = (merge_mode or "duration").strip().lower()
@@ -239,7 +248,8 @@ def merge_season_dir(
             "failed_groups": [],
         }
 
-    groups = _group_episodes(probed, merge_mode=eff_mode, merge_value=eff_val)
+    eff_max_mb = max(0, min(int(max_file_mb or 0), 102400))
+    groups = _group_episodes(probed, merge_mode=eff_mode, merge_value=eff_val, max_file_mb=eff_max_mb)
     merged_groups: list[dict[str, Any]] = []
     deleted_files: list[str] = []
     failed_groups: list[dict[str, Any]] = []
@@ -333,6 +343,7 @@ def merge_season_dir(
         "updated_at": int(time.time()),
         "merge_mode": eff_mode,
         "merge_value": eff_val,
+        "max_file_mb": eff_max_mb,
         "target_minutes": eff_val if eff_mode == "duration" else int(target_minutes),
         "auto_delete_sources": bool(auto_delete_sources),
         "original_ep_count": orig_count,

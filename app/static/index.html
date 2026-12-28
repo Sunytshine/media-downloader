@@ -97,10 +97,29 @@
 
       <div id="hcCategories" class="category-bar"></div>
 
-      <div class="panel-bar">
-        <div class="row-gap">
+      <div class="panel-bar" style="flex-wrap:wrap;gap:8px;">
+        <div class="row-gap" style="flex-wrap:wrap;">
           <label class="check-label"><input type="checkbox" id="hcSelectAll" /> 全选</label>
           <button id="hcEnqueueSel" class="btn btn-primary btn-sm">下载已选 (0)</button>
+          <span class="muted" style="font-size:12px;margin-left:4px;">打包:</span>
+          <select id="hcQuickMergeMode" title="对卡片「下载」「下载已选」「下载前 N 条」生效" style="padding:3px 6px;font-size:12px;">
+            <option value="none" selected>不打包（保留单集）</option>
+            <option value="season">按季打包为一集</option>
+            <option value="duration">按时长打包</option>
+            <option value="episodes">按集数打包</option>
+          </select>
+          <label id="hcQuickMergeValWrap" class="muted hidden" style="display:inline-flex;align-items:center;gap:3px;font-size:12px;">
+            <input id="hcQuickMergeVal" type="number" min="1" max="5000" value="60" style="width:52px;padding:3px 5px;font-size:12px;" />
+            <span id="hcQuickMergeUnit">分钟</span>
+          </label>
+          <select id="hcQuickMergeMaxMb" class="hidden" title="单卷体积上限（参考有声书规则：超过自动按集边界分卷，严禁跨季）" style="padding:3px 6px;font-size:12px;">
+            <option value="200">限 200 MB/卷</option>
+            <option value="500">限 500 MB/卷</option>
+            <option value="1024" selected>限 1 GB/卷（推荐）</option>
+            <option value="2048">限 2 GB/卷</option>
+            <option value="4096">限 4 GB/卷</option>
+            <option value="0">不限单卷体积</option>
+          </select>
         </div>
         <div class="row-gap" id="hcRangeControls">
           <span class="muted">前</span>
@@ -1136,6 +1155,14 @@
             <input id="hbMergeVal" type="number" min="1" max="5000" value="60" style="width:58px;padding:4px 6px;" />
             <span id="hbMergeUnit">分钟</span>
           </label>
+          <select id="hbMergeMaxMb" title="单卷体积上限（参考有声书规则：超过自动按集边界分卷，严禁跨季）" style="padding:4px 6px;font-size:12px;">
+            <option value="200">限 200 MB/卷</option>
+            <option value="500">限 500 MB/卷</option>
+            <option value="1024" selected>限 1 GB/卷（推荐）</option>
+            <option value="2048">限 2 GB/卷</option>
+            <option value="4096">限 4 GB/卷</option>
+            <option value="0">不限单卷体积</option>
+          </select>
         </div>
         <div class="row-gap">
           <button id="hbSaveSubBtn" class="btn btn-ghost btn-sm" title="将当前分类、过滤条件和打包规则存为每 24 小时自动扫描订阅">存为定时订阅</button>
@@ -1169,6 +1196,14 @@
             <input id="huMergeVal" type="number" min="1" max="5000" value="60" style="width:58px;padding:4px 6px;" />
             <span id="huMergeUnit">分钟</span>
           </label>
+          <select id="huMergeMaxMb" title="单卷体积上限（参考有声书规则：超过自动按集边界分卷，严禁跨季）" style="padding:4px 6px;font-size:12px;">
+            <option value="200">限 200 MB/卷</option>
+            <option value="500">限 500 MB/卷</option>
+            <option value="1024" selected>限 1 GB/卷（推荐）</option>
+            <option value="2048">限 2 GB/卷</option>
+            <option value="4096">限 4 GB/卷</option>
+            <option value="0">不限单卷体积</option>
+          </select>
         </div>
         <button id="huEnqueueBtn" class="btn btn-primary">一键补下所选 (0)</button>
       </div>
@@ -1210,6 +1245,14 @@
             <input id="hsMergeMin" type="number" min="1" max="5000" value="60" style="width:62px;padding:4px 6px;" />
             <span id="hsMergeUnit">分钟</span>
           </label>
+          <select id="hsMergeMaxMb" title="单卷体积上限（参考有声书规则：超过自动按集边界分卷，严禁跨季）" style="padding:4px 6px;font-size:12px;">
+            <option value="200">限 200 MB/卷</option>
+            <option value="500">限 500 MB/卷</option>
+            <option value="1024" selected>限 1 GB/卷（推荐）</option>
+            <option value="2048">限 2 GB/卷</option>
+            <option value="4096">限 4 GB/卷</option>
+            <option value="0">不限单卷体积</option>
+          </select>
           <span id="hsMergeTip" class="muted" style="font-size:11.5px;">（三重校验后自动删原分集）</span>
         </div>
         <div class="row-gap" style="flex-wrap:wrap;">

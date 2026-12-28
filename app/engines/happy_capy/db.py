@@ -109,6 +109,7 @@ def init_db() -> None:
                 ("merge_mode", "TEXT DEFAULT 'duration'"),
                 ("merge_value", "INTEGER DEFAULT 60"),
                 ("max_episodes", "INTEGER DEFAULT 0"),
+                ("max_file_mb", "INTEGER DEFAULT 0"),
             ):
                 if col_name not in t_cols:
                     conn.execute(f"ALTER TABLE tasks ADD COLUMN {col_name} {col_def}")
@@ -444,7 +445,7 @@ def enqueue_task(item: dict[str, Any]) -> tuple[int | None, str]:
                     """
                     UPDATE tasks
                     SET status='queued', progress=0, speed='', error_msg='', log_tail='',
-                        title=?, category_title=?, merge_enabled=?, merge_minutes=?, merge_mode=?, merge_value=?, max_episodes=?, updated_at=?
+                        title=?, category_title=?, merge_enabled=?, merge_minutes=?, merge_mode=?, merge_value=?, max_episodes=?, max_file_mb=?, updated_at=?
                     WHERE id=?
                     """,
                     (
@@ -455,6 +456,7 @@ def enqueue_task(item: dict[str, Any]) -> tuple[int | None, str]:
                         str(item.get("merge_mode") or "duration"),
                         max(1, min(int(item.get("merge_value") or item.get("merge_minutes") or 60), 5000)),
                         max(0, int(item.get("max_episodes") or 0)),
+                        max(0, min(int(item.get("max_file_mb") or 0), 102400)),
                         now,
                         existing["id"],
                     ),
@@ -466,9 +468,9 @@ def enqueue_task(item: dict[str, Any]) -> tuple[int | None, str]:
                 """
                 INSERT INTO tasks
                 (provider_id, provider_title, item_id, title, category_title, poster_url,
-                 episode_index, episode_title, merge_enabled, merge_minutes, merge_mode, merge_value, max_episodes,
+                 episode_index, episode_title, merge_enabled, merge_minutes, merge_mode, merge_value, max_episodes, max_file_mb,
                  status, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)
                 """,
                 (
                     provider_id,
@@ -484,6 +486,7 @@ def enqueue_task(item: dict[str, Any]) -> tuple[int | None, str]:
                     str(item.get("merge_mode") or "duration"),
                     max(1, min(int(item.get("merge_value") or item.get("merge_minutes") or 60), 5000)),
                     max(0, int(item.get("max_episodes") or 0)),
+                    max(0, min(int(item.get("max_file_mb") or 0), 102400)),
                     now,
                     now,
                 ),

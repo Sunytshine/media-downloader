@@ -65,6 +65,7 @@ class BatchEnqueueItem(BaseModel):
     merge_minutes: int = 60
     merge_mode: str = "duration"  # duration | episodes | season
     merge_value: int = 60
+    max_file_mb: int = 0
     max_episodes: int = 0
 
 
@@ -73,6 +74,7 @@ class ManualMergeRequest(BaseModel):
     target_minutes: int = 60
     merge_mode: str = "duration"
     merge_value: int | None = None
+    max_file_mb: int = 0
     auto_delete_sources: bool = True
 
 
@@ -89,6 +91,10 @@ class EnqueueRangeRequest(BaseModel):
     limit: int = 20
     start_page: int = 1
     skip_downloaded: bool = True
+    merge_enabled: bool = False
+    merge_mode: str = "duration"
+    merge_value: int = 60
+    max_file_mb: int = 0
 
 
 class ProviderProxyRequest(BaseModel):
@@ -432,7 +438,11 @@ async def _find_series_seasons_core(
         if sinfo["short_keyword"] and sinfo["short_keyword"] not in search_kws:
             search_kws.append(sinfo["short_keyword"])
 
+    target_base = sinfo["base_title"] if not keyword else kw
+    short_kw = (sinfo["short_keyword"] if not keyword else "")
+    short_real_titles: dict[str, str] = {}
     for q_kw in search_kws:
+        is_short_q = bool(short_kw and q_kw == short_kw and q_kw != kw)
         for pg in (1, 2):
             res = await client.search_one(
                 provider_id, ptitle, q_kw, page=pg, timeout=12.0, proxy_url=proxy_url
@@ -444,11 +454,9 @@ async def _find_series_seasons_core(
                 if not iid:
                     continue
                 cand_title = str(it.get("title") or "")
-                if not matches_series_base(
-                    cand_title,
-                    search_kws[1] if len(search_kws) > 1 else kw,
-                    sinfo["short_keyword"] if not keyword else "",
-                ):
+                if is_short_q and cand_title:
+                    short_real_titles[iid] = cand_title
+                if not matches_series_base(cand_title, target_base, short_kw):
                     continue
                 if iid in by_id:
                     prev_t = str(by_id[iid].get("title") or "")
@@ -465,16 +473,66 @@ async def _find_series_seasons_core(
         if found_nums and found_nums[0] == 1 and len(found_nums) >= found_nums[-1]:
             break
 
+    # 交叉校验：若短关键词返回了真实原名，且与主剧名不匹配（剔除红果长关键词“套同名”的异剧）
+    if short_real_titles:
+        for iid in list(by_id.keys()):
+            real_t = short_real_titles.get(iid)
+            if real_t and not matches_series_base(real_t, target_base, short_kw):
+                by_id.pop(iid, None)
+
     items = list(by_id.values())
     done_map = get_downloaded_map(provider_id)
     active_keys = get_active_keys()
     for it in items:
         _annotate_item_status(it, done_map, active_keys)
 
+    def _ep_cnt(x: dict[str, Any]) -> int:
+        m = _sre.search(r"(\d{1,4})\s*集", str(x.get("remark") or ""))
+        return int(m.group(1)) if m else 0
+
+    # 若缺失 S01 但存在同名无季号候选，按真名精确度 + 发布时间紧邻度 + 集数接近度评出最可信的「推荐S01」
+    known_seasons = [
+        x for x in items
+        if (x.get("season_info") or {}).get("is_multi_season")
+    ]
+    has_s01 = any(int((x.get("season_info") or {}).get("season_num") or 0) == 1 for x in known_seasons)
+    if not has_s01 and known_seasons:
+        s02_ref = min(known_seasons, key=lambda x: int((x.get("season_info") or {}).get("season_num") or 999))
+        ref_id = int(str(s02_ref.get("item_id") or "0")) if str(s02_ref.get("item_id") or "").isdigit() else 0
+        ref_eps = _ep_cnt(s02_ref)
+        cand_s01: list[dict[str, Any]] = []
+        for it in items:
+            si = it.get("season_info") or {}
+            sid = str(it.get("item_id") or "")
+            if not si.get("is_multi_season") and (ref_id <= 0 or (sid.isdigit() and int(sid) < ref_id)):
+                cand_s01.append(it)
+        if cand_s01:
+            # 计算评分
+            def _score_s01(x: dict[str, Any]) -> tuple[int, int, int]:
+                t_raw = str(x.get("title") or "").strip()
+                exact_match = 1 if t_raw == target_base else 0
+                sid_val = int(str(x.get("item_id") or "0")) if str(x.get("item_id") or "").isdigit() else 0
+                # 距离 ref_id 越近（即 -abs(ref_id - sid_val) 越大）越优先
+                closeness = -abs(ref_id - sid_val) if (ref_id > 0 and sid_val > 0) else 0
+                eps = _ep_cnt(x)
+                ep_score = -abs(eps - ref_eps) if (eps > 0 and ref_eps > 0) else -9999
+                return (exact_match, ep_score, closeness)
+
+            cand_s01.sort(key=_score_s01, reverse=True)
+            best = cand_s01[0]
+            rem = str(best.get("remark") or "").strip()
+            best["remark"] = f"推荐S01（最可信） · {rem}" if rem else "推荐S01（最可信）"
+            best["_recommended_s01"] = True
+            for alt in cand_s01[1:]:
+                r2 = str(alt.get("remark") or "").strip()
+                alt["remark"] = f"疑似同名版 · {r2}" if r2 else "疑似同名版"
+                alt["_alt_dup"] = True
+
     items.sort(
         key=lambda x: (
-            0 if (x.get("season_info") or {}).get("is_multi_season") else 1,
-            int((x.get("season_info") or {}).get("season_num") or 999),
+            0 if x.get("_recommended_s01") else (1 if (x.get("season_info") or {}).get("is_multi_season") else (3 if x.get("_alt_dup") else 2)),
+            int((x.get("season_info") or {}).get("season_num") or 0),
+            -(int(str(x.get("item_id") or "0")) if str(x.get("item_id") or "").isdigit() else 0),
             str(x.get("title") or ""),
         )
     )
@@ -914,6 +972,7 @@ async def manual_merge_season(req: ManualMergeRequest) -> dict[str, Any]:
         600.0,
         req.merge_mode,
         req.merge_value,
+        max(0, min(int(req.max_file_mb or 0), 102400)),
     )
 
 
@@ -1003,8 +1062,19 @@ async def enqueue_range(req: EnqueueRangeRequest) -> dict[str, Any]:
         page += 1
 
     enqueued = skipped = 0
+    m_mode = req.merge_mode if req.merge_mode in ("duration", "episodes", "season") else "duration"
+    m_val = max(1, min(int(req.merge_value or 60), 5000))
+    m_max_mb = max(0, min(int(req.max_file_mb or 0), 102400))
     for it in collected:
-        _, reason = enqueue_task(it)
+        payload = {
+            **it,
+            "merge_enabled": bool(req.merge_enabled),
+            "merge_mode": m_mode if req.merge_enabled else "duration",
+            "merge_value": m_val,
+            "merge_minutes": m_val if m_mode == "duration" else 60,
+            "max_file_mb": m_max_mb if req.merge_enabled else 0,
+        }
+        _, reason = enqueue_task(payload)
         if reason in ("enqueued", "requeued"):
             enqueued += 1
         else:
@@ -1064,6 +1134,7 @@ class CatSubRequest(BaseModel):
     min_episodes: int = 0
     merge_mode: str = "duration"
     merge_value: int = 60
+    max_file_mb: int = 0
     enabled: bool = True
 
 
@@ -1071,6 +1142,7 @@ class BatchConfirmEnqueueRequest(BaseModel):
     merge_enabled: bool = True
     merge_mode: str = "duration"
     merge_value: int = 60
+    max_file_mb: int = 0
     max_episodes: int = 0
 
 
@@ -1121,6 +1193,7 @@ async def confirm_batch_enqueue(req: BatchConfirmEnqueueRequest) -> dict[str, An
             "merge_mode": mode,
             "merge_value": val,
             "merge_minutes": val if mode == "duration" else 60,
+            "max_file_mb": max(0, min(int(req.max_file_mb or 0), 102400)),
             "max_episodes": max(0, int(req.max_episodes or 0)),
         }
         _, reason = enqueue_task(payload)

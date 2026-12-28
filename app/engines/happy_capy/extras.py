@@ -358,19 +358,32 @@ def _parse_huangguo_cards(
 def _build_huangguo_path(category_id: str, page: int) -> str:
     p = max(1, page)
     if not category_id or category_id == "__home__":
-        return "/" if p == 1 else f"/page/{p}/"
+        return "/" if p == 1 else f"/newest/{p}/"
     if category_id == "recommend":
-        return "/recommend" if p == 1 else f"/recommend/page/{p}/"
+        return "/recommend" if p == 1 else f"/recommend/{p}/"
     if category_id == "newest":
-        return "/newest" if p == 1 else f"/newest/page/{p}/"
+        return "/newest" if p == 1 else f"/newest/{p}/"
     if category_id == "rank-hot":
-        return "/ranks/hot/" if p == 1 else f"/ranks/hot/page/{p}/"
+        return "/ranks/hot/" if p == 1 else f"/ranks/hot/{p}/"
     if category_id == "rank-recommend":
-        return "/ranks/recommend/" if p == 1 else f"/ranks/recommend/page/{p}/"
+        return "/ranks/recommend/" if p == 1 else f"/ranks/recommend/{p}/"
     if category_id == "rank-potential":
-        return "/ranks/potential/" if p == 1 else f"/ranks/potential/page/{p}/"
+        return "/ranks/potential/" if p == 1 else f"/ranks/potential/{p}/"
     slug = category_id.strip("/")
-    return f"/{slug}/" if p == 1 else f"/{slug}/page/{p}/"
+    return f"/{slug}/" if p == 1 else f"/{slug}/{p}/"
+
+
+def _parse_huangguo_page_count(raw_html: str, page: int) -> int:
+    """从黄果短剧 HTML 分页组件中解析真实总页数，避免瞎猜 page+5。"""
+    m = re.search(r'data-pages=["\'](\d+)["\']', raw_html, re.IGNORECASE)
+    if m:
+        return max(page, int(m.group(1)))
+    nums = [int(x) for x in re.findall(r'class=["\']hg-pager__[^"\']*["\'][^>]*>\s*(\d+)\s*<', raw_html, re.IGNORECASE)]
+    if nums:
+        return max(page, max(nums))
+    if re.search(r'rel=["\']next["\']', raw_html, re.IGNORECASE):
+        return page + 1
+    return page
 
 
 async def huangguo_browse(
@@ -397,12 +410,11 @@ async def huangguo_browse(
         raise
     cat_label = category_title or "推荐/最新"
     items = _parse_huangguo_cards(base_url, origin, raw_html, cat_label)
-    # 估算是否还有下一页
-    has_next = f"/page/{page + 1}/" in raw_html or "下一页" in raw_html
+    page_count = _parse_huangguo_page_count(raw_html, page)
     return {
         "items": items,
         "page": page,
-        "page_count": page + 5 if has_next else page,
+        "page_count": page_count,
         "total": len(items),
     }
 

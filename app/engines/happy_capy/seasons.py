@@ -16,6 +16,10 @@ _EN_SEASON_RE = re.compile(
 _CN_SEASON_ANY_RE = re.compile(r"第\s*([零〇一二两三四五六七八九十百\d]+)\s*([季部])")
 # 兼容无“第几季”但标题末尾带季号数字的情况，如 "守庙结缘，我为乡邻消弭异状3"（排除 4 位年份如 2025）
 _TRAILING_NUM_RE = re.compile(r"([\u4e00-\u9fa5a-zA-Z）\)\]】])\s*(?:·|-|:|：)?\s*([2-9]|[12]\d|30)\s*$")
+# 兼容 "主剧名 + 数字季号 + 冒号/分隔符 + 副标题" 格式，如 "一品布衣5：入蜀篇"、"庆余年2: 北齐篇"
+_NUM_SUBTITLE_RE = re.compile(
+    r"^([\u4e00-\u9fa5a-zA-Z]{2,}?)\s*([2-9]|[12]\d|30)\s*[:：\-—·]\s*(.+)$"
+)
 
 _CN_DIGIT = {
     "零": 0, "〇": 0,
@@ -109,6 +113,12 @@ def parse_season_info(title: str) -> dict[str, Any]:
                     season_num = int(m4.group(2))
                     unit = "季"
                     base = _clean_base_title(text[: m4.start(2)])
+                else:
+                    m5 = _NUM_SUBTITLE_RE.match(text)
+                    if m5:
+                        season_num = int(m5.group(2))
+                        unit = "季"
+                        base = _clean_base_title(m5.group(1))
 
     if season_num <= 0 or not base:
         canon = _strip_modal_particle(text) or text

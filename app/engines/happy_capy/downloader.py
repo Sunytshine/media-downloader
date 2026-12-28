@@ -115,6 +115,16 @@ def create_search_hardlink(
         return ""
 
 
+def _map_overall_pct(ep_pct: float, ep_idx: int, ep_total: int) -> float:
+    """将当前单集下载百分比平滑映射到整季总进度区间，避免在 99% 与总进度之间来回跳变。"""
+    clamped = min(100.0, max(0.0, float(ep_pct)))
+    if ep_total <= 1:
+        return round(min(99.0, clamped), 1)
+    base = (max(1, ep_idx) - 1) * 100.0 / ep_total
+    span = 100.0 / ep_total
+    return round(min(99.0, max(0.0, base + span * (clamped / 100.0))), 1)
+
+
 class DownloadManager:
     """管理后台并发下载任务。"""
 
@@ -268,6 +278,8 @@ class DownloadManager:
         threads: int,
         proxy_url: str,
         ep_label: str = "",
+        ep_idx: int = 1,
+        ep_total: int = 1,
     ) -> Path:
         """下载单个视频流并返回最终输出文件路径。"""
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -285,10 +297,14 @@ class DownloadManager:
             log_tail=f"{ep_label}类型={kind}, 代理={'开启' if use_proxy else '直连/跟随后端'}, 地址={play_url[:100]}",
         )
         if kind == "mp4":
-            await self._download_direct_mp4(tid, final_url, headers, target_mp4, use_proxy or None)
+            await self._download_direct_mp4(
+                tid, final_url, headers, target_mp4, use_proxy or None,
+                ep_label=ep_label, ep_idx=ep_idx, ep_total=ep_total,
+            )
         elif shutil.which("N_m3u8DL-RE") and kind in ("m3u8", "auto", "unknown"):
             ok = await self._download_with_n_m3u8dl(
-                tid, play_url, headers, out_dir, base_name, threads, use_proxy or None
+                tid, play_url, headers, out_dir, base_name, threads, use_proxy or None,
+                ep_label=ep_label, ep_idx=ep_idx, ep_total=ep_total,
             )
             if not ok and tid not in self._canceled:
                 await self._download_with_ffmpeg(tid, play_url, headers, target_mp4, use_proxy or None)
@@ -333,6 +349,7 @@ class DownloadManager:
             if merge_mode not in ("duration", "episodes", "season"):
                 merge_mode = "duration"
             merge_value = max(1, min(int(task.get("merge_value") or merge_minutes), 5000))
+            max_file_mb = max(0, min(int(task.get("max_file_mb") or 0), 102400))
 
             # 1) 黄果短剧：先从详情页获取真实集数，再逐集解析（单集失败自动重试 1 次）
             if provider_id == "huangguo_ai":
@@ -471,7 +488,8 @@ class DownloadManager:
                     continue
                 try:
                     f = await self._download_single_stream(
-                        tid, ep["url"], ep["headers"], series_dir, ep_name, threads, proxy_url, ep_label=ep_label
+                        tid, ep["url"], ep["headers"], series_dir, ep_name, threads, proxy_url,
+                        ep_label=ep_label, ep_idx=idx, ep_total=total_eps,
                     )
                     total_size += f.stat().st_size
                     ok_cnt += 1
@@ -506,10 +524,12 @@ class DownloadManager:
                 if merge_enabled and ok_cnt >= 2:
                     from .merger import merge_season_dir
                     mode_desc = (
-                        "整季合一"
+                        "按季打包"
                         if merge_mode == "season"
                         else (f"按 {merge_value} 集" if merge_mode == "episodes" else f"按 {merge_value} 分钟")
                     )
+                    if max_file_mb > 0:
+                        mode_desc += f"·限{max_file_mb}MB/卷"
                     update_task(
                         tid,
                         status="downloading",
@@ -524,6 +544,7 @@ class DownloadManager:
                         600.0,
                         merge_mode,
                         merge_value,
+                        max_file_mb,
                     )
                     mg = m_res.get("merged_groups") or []
                     fg = m_res.get("failed_groups") or []
@@ -574,6 +595,9 @@ class DownloadManager:
         headers: dict[str, str],
         target: Path,
         proxy_url: str | None = None,
+        ep_label: str = "",
+        ep_idx: int = 1,
+        ep_total: int = 1,
     ) -> None:
         tmp = target.with_suffix(".mp4.part")
         req_headers = {"User-Agent": "Mozilla/5.0"}
@@ -604,23 +628,23 @@ class DownloadManager:
                         now_ts = time.monotonic()
                         if now_ts - last_flush_ts >= 1.0:
                             pct = round(downloaded * 100.0 / total, 1) if total > 0 else 0
-                            await asyncio.to_thread(
-                                update_task,
-                                tid,
-                                progress=min(99.0, pct),
-                                file_size=downloaded,
-                                speed=f"{downloaded / (1024*1024):.1f} MB",
-                            )
+                            upd: dict[str, Any] = {
+                                "progress": _map_overall_pct(pct, ep_idx, ep_total),
+                                "speed": f"{ep_label}{downloaded / (1024*1024):.1f} MB",
+                            }
+                            if ep_total <= 1:
+                                upd["file_size"] = downloaded
+                            await asyncio.to_thread(update_task, tid, **upd)
                             last_flush_ts = now_ts
                 if downloaded > 0:
                     pct = round(downloaded * 100.0 / total, 1) if total > 0 else 0
-                    await asyncio.to_thread(
-                        update_task,
-                        tid,
-                        progress=min(99.0, pct),
-                        file_size=downloaded,
-                        speed=f"{downloaded / (1024*1024):.1f} MB",
-                    )
+                    upd = {
+                        "progress": _map_overall_pct(pct, ep_idx, ep_total),
+                        "speed": f"{ep_label}{downloaded / (1024*1024):.1f} MB",
+                    }
+                    if ep_total <= 1:
+                        upd["file_size"] = downloaded
+                    await asyncio.to_thread(update_task, tid, **upd)
         tmp.replace(target)
 
     async def _download_with_n_m3u8dl(
@@ -632,6 +656,9 @@ class DownloadManager:
         base_name: str,
         threads: int,
         proxy_url: str | None = None,
+        ep_label: str = "",
+        ep_idx: int = 1,
+        ep_total: int = 1,
     ) -> bool:
         tmp_dir = Path("/tmp/hc_dl") / f"task_{tid}"
         tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -685,19 +712,21 @@ class DownloadManager:
                 lines.pop(0)
             fields: dict[str, Any] = {"log_tail": "\n".join(lines[-5:])}
             mp = _PCT_RE.search(line)
+            ep_pct_raw = -1.0
             if mp:
                 try:
                     pct = float(mp.group(1))
                     if 0 <= pct <= 100:
-                        fields["progress"] = min(99.0, pct)
+                        ep_pct_raw = pct
+                        fields["progress"] = _map_overall_pct(pct, ep_idx, ep_total)
                 except ValueError:
                     pass
             ms = _SPEED_RE.search(line)
             if ms:
-                fields["speed"] = ms.group(1)
+                fields["speed"] = f"{ep_label}{ms.group(1)}"
             last_fields.update(fields)
             now = time.monotonic()
-            if now - last_flush >= 1.0 or fields.get("progress", 0) >= 99.0:
+            if now - last_flush >= 1.0 or ep_pct_raw >= 99.0:
                 last_flush = now
                 snap = dict(last_fields)
                 last_fields.clear()
@@ -716,6 +745,9 @@ class DownloadManager:
         headers: dict[str, str],
         target: Path,
         proxy_url: str | None = None,
+        ep_label: str = "",
+        ep_idx: int = 1,
+        ep_total: int = 1,
     ) -> None:
         header_str = "".join(f"{k}: {v}\r\n" for k, v in headers.items() if v)
         cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "warning"]

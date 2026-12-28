@@ -696,15 +696,101 @@ function hcRenderItems() {
   }
 }
 
+const _HC_QUICK_MERGE_KEY = "md_hc_quick_merge_v1";
+
+function _hcSyncQuickMergeUi() {
+  const m = $("hcQuickMergeMode") ? $("hcQuickMergeMode").value : "none";
+  const valWrap = $("hcQuickMergeValWrap");
+  const inp = $("hcQuickMergeVal");
+  const unit = $("hcQuickMergeUnit");
+  const maxSel = $("hcQuickMergeMaxMb");
+  if (maxSel) maxSel.classList.toggle("hidden", m === "none");
+  if (m === "duration") {
+    if (valWrap) valWrap.classList.remove("hidden");
+    if (inp) { inp.max = "360"; if (!inp.value || Number(inp.value) > 360) inp.value = "60"; }
+    if (unit) unit.textContent = "分钟";
+  } else if (m === "episodes") {
+    if (valWrap) valWrap.classList.remove("hidden");
+    if (inp) { inp.max = "5000"; if (!inp.value) inp.value = "30"; }
+    if (unit) unit.textContent = "集";
+  } else {
+    if (valWrap) valWrap.classList.add("hidden");
+  }
+}
+
+function _hcGetQuickMergePrefs() {
+  const mergeMode = $("hcQuickMergeMode") ? $("hcQuickMergeMode").value : "none";
+  const mergeEnabled = mergeMode !== "none";
+  const rawVal = $("hcQuickMergeVal") ? Number($("hcQuickMergeVal").value || 0) : 60;
+  const mergeValue = mergeMode === "episodes"
+    ? Math.max(1, Math.min(5000, rawVal || 30))
+    : Math.max(1, Math.min(360, rawVal || 60));
+  const maxFileMb = mergeEnabled && $("hcQuickMergeMaxMb") ? Math.max(0, Number($("hcQuickMergeMaxMb").value || 0)) : 0;
+  return { mergeEnabled, mergeMode, mergeValue, maxFileMb };
+}
+
+function _hcSaveQuickMergePrefs() {
+  try {
+    const p = _hcGetQuickMergePrefs();
+    localStorage.setItem(_HC_QUICK_MERGE_KEY, JSON.stringify({
+      mode: p.mergeMode,
+      val: p.mergeValue,
+      maxMb: $("hcQuickMergeMaxMb") ? Number($("hcQuickMergeMaxMb").value || 1024) : 1024,
+    }));
+  } catch {}
+}
+
+function _hcInitQuickMergeControls() {
+  if (!$("hcQuickMergeMode")) return;
+  try {
+    const saved = JSON.parse(localStorage.getItem(_HC_QUICK_MERGE_KEY) || "null");
+    if (saved && typeof saved === "object") {
+      if (["none", "season", "duration", "episodes"].includes(saved.mode)) $("hcQuickMergeMode").value = saved.mode;
+      if (saved.val && $("hcQuickMergeVal")) $("hcQuickMergeVal").value = String(saved.val);
+      if (saved.maxMb !== undefined && $("hcQuickMergeMaxMb")) $("hcQuickMergeMaxMb").value = String(saved.maxMb);
+    }
+  } catch {}
+  _hcSyncQuickMergeUi();
+  $("hcQuickMergeMode").onchange = () => {
+    const m = $("hcQuickMergeMode").value;
+    if ($("hcQuickMergeVal")) {
+      if (m === "duration") $("hcQuickMergeVal").value = "60";
+      else if (m === "episodes") $("hcQuickMergeVal").value = "30";
+    }
+    _hcSyncQuickMergeUi();
+    _hcSaveQuickMergePrefs();
+  };
+  if ($("hcQuickMergeVal")) $("hcQuickMergeVal").onchange = _hcSaveQuickMergePrefs;
+  if ($("hcQuickMergeMaxMb")) $("hcQuickMergeMaxMb").onchange = _hcSaveQuickMergePrefs;
+}
+
 async function hcEnqueue(items, force = false) {
   if (!items.length) return toast("请先勾选资源");
+  const qm = _hcGetQuickMergePrefs();
   try {
     const r = await api(`${HC_API}/tasks/enqueue`, {
       method: "POST",
-      body: JSON.stringify({ items: items.map((it) => ({ provider_id: it.provider_id, provider_title: it.provider_title, item_id: it.item_id, title: it.title, category_title: it.category_title || state.hc.curCatTitle, poster_url: it.poster_url || "", force })) }),
+      body: JSON.stringify({
+        items: items.map((it) => ({
+          provider_id: it.provider_id,
+          provider_title: it.provider_title,
+          item_id: it.item_id,
+          title: it.title,
+          category_title: it.category_title || state.hc.curCatTitle,
+          poster_url: it.poster_url || "",
+          force,
+          merge_enabled: qm.mergeEnabled,
+          merge_mode: qm.mergeEnabled ? qm.mergeMode : "duration",
+          merge_value: qm.mergeValue,
+          merge_minutes: qm.mergeMode === "duration" ? qm.mergeValue : 60,
+          max_file_mb: qm.maxFileMb,
+        })),
+      }),
     });
+    const sizeTip = qm.maxFileMb > 0 ? `·限${qm.maxFileMb}MB/卷` : "";
+    const modeTip = !qm.mergeEnabled ? "" : (qm.mergeMode === "season" ? `，按季打包${sizeTip}` : qm.mergeMode === "episodes" ? `，每${qm.mergeValue}集打包${sizeTip}` : `，${qm.mergeValue}分钟打包${sizeTip}`);
     const extra = r.linked ? `，已硬链接至「搜索」目录 ${r.linked} 条` : "";
-    toast(`已入队 ${r.enqueued + r.requeued} 条，跳过已下载/重复 ${r.skipped} 条${extra}`, 4000);
+    toast(`已入队 ${r.enqueued + r.requeued} 条${modeTip}，跳过已下载/重复 ${r.skipped} 条${extra}`, 4000);
     // 立即更新卡片队列状态并清理受影响缓存，避免刚点击下载仍显示“下载”
     if ((r.enqueued + r.requeued) > 0) {
       const targetKeys = new Set(items.filter((it) => force || !it.downloaded).map(hcKey));
@@ -1751,11 +1837,29 @@ function bindEvents() {
     if (e.target.checked) state.hc.items.forEach((it) => state.hc.selected.add(hcKey(it))); else state.hc.selected.clear();
     $("hcEnqueueSel").textContent = `下载已选 (${state.hc.selected.size})`; hcRenderItems();
   };
+  _hcInitQuickMergeControls();
   $("hcEnqueueSel").onclick = () => hcEnqueue(state.hc.items.filter((it) => state.hc.selected.has(hcKey(it))));
   $("hcEnqueueCount").onclick = async () => {
     const p = hcCur(); if (!p) return;
     const n = Math.max(1, parseInt($("hcRangeCount").value, 10) || 20);
-    const r = await api(`${HC_API}/tasks/enqueue_range`, { method: "POST", body: JSON.stringify({ provider_id: p.id, provider_title: p.title, category_id: state.hc.curCatId, category_title: state.hc.curCatTitle, mode: "count", limit: n, start_page: state.hc.page, skip_downloaded: true }) });
+    const qm = _hcGetQuickMergePrefs();
+    const r = await api(`${HC_API}/tasks/enqueue_range`, {
+      method: "POST",
+      body: JSON.stringify({
+        provider_id: p.id,
+        provider_title: p.title,
+        category_id: state.hc.curCatId,
+        category_title: state.hc.curCatTitle,
+        mode: "count",
+        limit: n,
+        start_page: state.hc.page,
+        skip_downloaded: true,
+        merge_enabled: qm.mergeEnabled,
+        merge_mode: qm.mergeEnabled ? qm.mergeMode : "duration",
+        merge_value: qm.mergeValue,
+        max_file_mb: qm.maxFileMb,
+      }),
+    });
     toast(`已入队 ${r.enqueued} 条，跳过 ${r.skipped} 条`); refreshHealth();
   };
   $("hcEnqueueAll").onclick = () => hbOpenBatchModal();
@@ -3256,6 +3360,71 @@ function _hsRenderList() {
   _hsUpdateCount();
 }
 
+const _HC_SERIES_MERGE_KEY = "md_hc_series_merge_v1";
+
+function _hsApplyMergeUi(mode, val, maxMb) {
+  const m = ["none", "season", "duration", "episodes"].includes(mode) ? mode : "duration";
+  if ($("hsMergeMode")) $("hsMergeMode").value = m;
+  const wrap = $("hsMergeValWrap");
+  const maxWrap = $("hsMergeMaxMb");
+  const inp = $("hsMergeMin");
+  const unit = $("hsMergeUnit");
+  const tip = $("hsMergeTip");
+  if (maxWrap) {
+    maxWrap.classList.toggle("hidden", m === "none");
+    if (maxMb !== undefined && maxMb !== null) maxWrap.value = String(maxMb);
+  }
+  if (m === "duration") {
+    if (wrap) wrap.classList.remove("hidden");
+    if (inp) { inp.max = "360"; inp.value = String(val || 60); }
+    if (unit) unit.textContent = "分钟";
+    if (tip) tip.textContent = "（三重校验后自动删原分集）";
+  } else if (m === "episodes") {
+    if (wrap) wrap.classList.remove("hidden");
+    if (inp) { inp.max = "5000"; inp.value = String(val || 30); }
+    if (unit) unit.textContent = "集";
+    if (tip) tip.textContent = "（三重校验后自动删原分集）";
+  } else if (m === "season") {
+    if (wrap) wrap.classList.add("hidden");
+    if (tip) tip.textContent = "（按季打包，超上限自动按集分卷并校验删原）";
+  } else {
+    if (wrap) wrap.classList.add("hidden");
+    if (tip) tip.textContent = "（保留原始单集文件）";
+  }
+}
+
+function _hsLoadSeriesMergePref(seriesKey) {
+  try {
+    const all = JSON.parse(localStorage.getItem(_HC_SERIES_MERGE_KEY) || "{}");
+    const rec = all && seriesKey ? all[seriesKey] : null;
+    if (rec && typeof rec === "object" && rec.mode) {
+      _hsApplyMergeUi(rec.mode, rec.val, rec.maxMb);
+      return;
+    }
+  } catch {}
+  // 默认跟随主界面打包策略
+  const qm = _hcGetQuickMergePrefs();
+  const qmMax = $("hcQuickMergeMaxMb") ? Number($("hcQuickMergeMaxMb").value || 1024) : 1024;
+  _hsApplyMergeUi(qm.mergeMode, qm.mergeValue, qmMax);
+}
+
+function _hsSaveSeriesMergePref() {
+  if (!hsState.seriesBaseKey || !$("hsMergeMode")) return;
+  try {
+    const all = JSON.parse(localStorage.getItem(_HC_SERIES_MERGE_KEY) || "{}");
+    const mode = $("hsMergeMode").value;
+    const rawVal = $("hsMergeMin") ? Number($("hsMergeMin").value || 0) : 60;
+    const val = mode === "episodes" ? Math.max(1, Math.min(5000, rawVal || 30)) : Math.max(1, Math.min(360, rawVal || 60));
+    const maxMb = $("hsMergeMaxMb") ? Math.max(0, Number($("hsMergeMaxMb").value || 0)) : 1024;
+    all[hsState.seriesBaseKey] = { mode, val, maxMb };
+    const keys = Object.keys(all);
+    if (keys.length > 200) {
+      for (const k of keys.slice(0, keys.length - 200)) delete all[k];
+    }
+    localStorage.setItem(_HC_SERIES_MERGE_KEY, JSON.stringify(all));
+  } catch {}
+}
+
 async function hsLoadSeasons(customKw = "") {
   const box = $("hsList");
   if (box) box.innerHTML = `<div class="muted" style="padding:16px 8px;text-align:center;">正在检索同系列剧集...</div>`;
@@ -3269,12 +3438,15 @@ async function hsLoadSeasons(customKw = "") {
     });
     const d = await api(`${HC_API}/seasons?${qs.toString()}`);
     hsState.seasons = d.seasons || [];
+    const baseName = (d.base_title || d.keyword || hsState.originTitle || "").trim();
+    hsState.seriesBaseKey = `${hsState.providerId}::${baseName}`;
     if ($("hsSearchKw") && !customKw) $("hsSearchKw").value = d.base_title || d.keyword || "";
     if ($("hsMeta")) $("hsMeta").textContent = `${hsState.providerTitle} · 共找到 ${hsState.seasons.length} 部`;
-    // 默认勾选所有未下载且未在队列中的季
+    // 默认勾选所有未下载、未在队列中且非「疑似同名版」的季（只自动选推荐S01与正式季）
     for (const s of hsState.seasons) {
-      if (!s.downloaded && !s.active) hsState.selected.add(String(s.item_id));
+      if (!s.downloaded && !s.active && !s._alt_dup) hsState.selected.add(String(s.item_id));
     }
+    _hsLoadSeriesMergePref(hsState.seriesBaseKey);
     _hsRenderList();
   } catch (err) {
     if (box) box.innerHTML = `<div class="task-err" style="padding:12px;">检索失败：${esc(err.message)}</div>`;
@@ -3871,7 +4043,7 @@ function hsBindEvents() {
     $("hsSelectUndoneBtn").onclick = () => {
       hsState.selected.clear();
       hsState.seasons.forEach((s) => {
-        if (!s.downloaded && !s.active) hsState.selected.add(String(s.item_id));
+        if (!s.downloaded && !s.active && !s._alt_dup) hsState.selected.add(String(s.item_id));
       });
       _hsRenderList();
     };
@@ -3879,29 +4051,14 @@ function hsBindEvents() {
   if ($("hsMergeMode")) {
     $("hsMergeMode").onchange = () => {
       const m = $("hsMergeMode").value;
-      const wrap = $("hsMergeValWrap");
-      const inp = $("hsMergeMin");
-      const unit = $("hsMergeUnit");
-      const tip = $("hsMergeTip");
-      if (m === "duration") {
-        if (wrap) wrap.classList.remove("hidden");
-        if (inp) { inp.value = "60"; inp.max = "360"; }
-        if (unit) unit.textContent = "分钟";
-        if (tip) tip.textContent = "（三重校验后自动删原分集）";
-      } else if (m === "episodes") {
-        if (wrap) wrap.classList.remove("hidden");
-        if (inp) { inp.value = "30"; inp.max = "5000"; }
-        if (unit) unit.textContent = "集";
-        if (tip) tip.textContent = "（三重校验后自动删原分集）";
-      } else if (m === "season") {
-        if (wrap) wrap.classList.add("hidden");
-        if (tip) tip.textContent = "（整季合为一文件，校验后自动删原分集）";
-      } else {
-        if (wrap) wrap.classList.add("hidden");
-        if (tip) tip.textContent = "（保留原始单集文件）";
-      }
+      const maxMb = $("hsMergeMaxMb") ? Number($("hsMergeMaxMb").value || 1024) : 1024;
+      const defVal = m === "episodes" ? 30 : 60;
+      _hsApplyMergeUi(m, defVal, maxMb);
+      _hsSaveSeriesMergePref();
     };
   }
+  if ($("hsMergeMin")) $("hsMergeMin").onchange = _hsSaveSeriesMergePref;
+  if ($("hsMergeMaxMb")) $("hsMergeMaxMb").onchange = _hsSaveSeriesMergePref;
   if ($("hsEnqueueBtn")) {
     $("hsEnqueueBtn").onclick = async () => {
       const picked = hsState.seasons.filter((s) => hsState.selected.has(String(s.item_id)));
@@ -3912,6 +4069,7 @@ function hsBindEvents() {
       const mergeValue = mergeMode === "episodes"
         ? Math.max(1, Math.min(5000, rawVal || 30))
         : Math.max(1, Math.min(360, rawVal || 60));
+      const maxFileMb = mergeEnabled && $("hsMergeMaxMb") ? Math.max(0, Number($("hsMergeMaxMb").value || 0)) : 0;
       const maxEpisodes = $("hsMaxEps") ? Math.max(0, Number($("hsMaxEps").value || 0)) : 0;
       const btn = $("hsEnqueueBtn");
       btn.disabled = true;
@@ -3931,17 +4089,19 @@ function hsBindEvents() {
               merge_mode: mergeEnabled ? mergeMode : "duration",
               merge_value: mergeValue,
               merge_minutes: mergeMode === "duration" ? mergeValue : 60,
+              max_file_mb: maxFileMb,
               max_episodes: maxEpisodes,
             })),
           }),
         });
+        const sizeTip = maxFileMb > 0 ? `·限${maxFileMb}MB/卷` : "";
         const modeTxt = !mergeEnabled
           ? ""
           : mergeMode === "season"
-          ? "（整季无损打包）"
+          ? `（按季无损打包${sizeTip}）`
           : mergeMode === "episodes"
-          ? `（每 ${mergeValue} 集无损打包）`
-          : `（${mergeValue}分钟无损打包）`;
+          ? `（每 ${mergeValue} 集无损打包${sizeTip}）`
+          : `（${mergeValue}分钟无损打包${sizeTip}）`;
         const limTxt = maxEpisodes > 0 ? `，每季限 ${maxEpisodes} 集` : "";
         toast(`已入队 ${r.enqueued + r.requeued} 季${modeTxt}${limTxt}，跳过 ${r.skipped} 季`, 5000);
         // 清理相关组件内存缓存，同步卡片队列状态
@@ -4114,8 +4274,10 @@ function huBindEvents() {
     $("huMergeMode").onchange = () => {
       const m = $("huMergeMode").value;
       const wrap = $("huMergeValWrap");
+      const maxWrap = $("huMergeMaxMb");
       const inp = $("huMergeVal");
       const unit = $("huMergeUnit");
+      if (maxWrap) maxWrap.classList.toggle("hidden", m === "none");
       if (m === "duration") {
         if (wrap) wrap.classList.remove("hidden");
         if (inp) { inp.value = "60"; inp.max = "360"; }
@@ -4137,6 +4299,7 @@ function huBindEvents() {
       const mergeValue = mergeMode === "episodes"
         ? Math.max(1, Math.min(5000, rawVal || 30))
         : Math.max(1, Math.min(360, rawVal || 60));
+      const maxFileMb = mergeEnabled && $("huMergeMaxMb") ? Math.max(0, Number($("huMergeMaxMb").value || 0)) : 0;
 
       const items = [];
       for (const it of huState.updatedItems) {
@@ -4153,6 +4316,7 @@ function huBindEvents() {
             merge_mode: mergeEnabled ? mergeMode : "duration",
             merge_value: mergeValue,
             merge_minutes: mergeMode === "duration" ? mergeValue : 60,
+            max_file_mb: maxFileMb,
           });
         }
       }
@@ -4170,6 +4334,7 @@ function huBindEvents() {
             merge_mode: mergeEnabled ? mergeMode : "duration",
             merge_value: mergeValue,
             merge_minutes: mergeMode === "duration" ? mergeValue : 60,
+            max_file_mb: maxFileMb,
           });
         }
       }
@@ -4244,6 +4409,7 @@ function hbOpenBatchModal() {
         min_episodes: $("hbMinEps") ? Math.max(0, Number($("hbMinEps").value || 0)) : 0,
         merge_mode: mergeMode,
         merge_value: mergeValue,
+        max_file_mb: mergeMode !== "none" && $("hbMergeMaxMb") ? Math.max(0, Number($("hbMergeMaxMb").value || 0)) : 0,
         enabled: true,
       };
       try {
@@ -4385,8 +4551,10 @@ function hbBindEvents() {
     $("hbMergeMode").onchange = () => {
       const m = $("hbMergeMode").value;
       const wrap = $("hbMergeValWrap");
+      const maxWrap = $("hbMergeMaxMb");
       const inp = $("hbMergeVal");
       const unit = $("hbMergeUnit");
+      if (maxWrap) maxWrap.classList.toggle("hidden", m === "none");
       if (m === "duration") {
         if (wrap) wrap.classList.remove("hidden");
         if (inp) { inp.value = "60"; inp.max = "360"; }
@@ -4470,6 +4638,7 @@ function hbBindEvents() {
         min_episodes: $("hbMinEps") ? Math.max(0, Number($("hbMinEps").value || 0)) : 0,
         merge_mode: mergeMode,
         merge_value: mergeValue,
+        max_file_mb: mergeMode !== "none" && $("hbMergeMaxMb") ? Math.max(0, Number($("hbMergeMaxMb").value || 0)) : 0,
         enabled: true,
       };
       try {
@@ -4487,6 +4656,7 @@ function hbBindEvents() {
       const mergeValue = mergeMode === "episodes"
         ? Math.max(1, Math.min(5000, rawVal || 30))
         : Math.max(1, Math.min(360, rawVal || 60));
+      const maxFileMb = mergeEnabled && $("hbMergeMaxMb") ? Math.max(0, Number($("hbMergeMaxMb").value || 0)) : 0;
       $("hbEnqueueBtn").disabled = true;
       try {
         const r = await api(`${HC_API}/batch/enqueue`, {
@@ -4495,6 +4665,7 @@ function hbBindEvents() {
             merge_enabled: mergeEnabled,
             merge_mode: mergeEnabled ? mergeMode : "duration",
             merge_value: mergeValue,
+            max_file_mb: maxFileMb,
             max_episodes: 0,
           }),
         });
