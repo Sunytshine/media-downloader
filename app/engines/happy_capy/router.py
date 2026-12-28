@@ -284,32 +284,56 @@ async def check_providers_health() -> dict[str, Any]:
         providers = await client.fetch_providers()
         save_providers(providers)
 
-    client = HappyCapyClient(settings["widgets_url"], timeout=8.0)
-    sem = asyncio.Semaphore(10)
+    client = HappyCapyClient(settings["widgets_url"], timeout=18.0)
+    sem = asyncio.Semaphore(4)
 
     async def _probe(p: dict[str, Any]) -> dict[str, Any]:
         pid = p["id"]
+        ptitle = p.get("title") or pid
         use_proxy = bool(p.get("use_proxy"))
         proxy_url = str(settings.get("proxy_url") or "") if use_proxy else None
+        # 优先探测 __home__；若失败/空则重试一次或探测第 1 个真实分类，避免偶发超时误判
+        cand_cats: list[tuple[str, str]] = [("__home__", "推荐/最新")]
+        first_cat = (p.get("categories") or [None])[0]
+        if isinstance(first_cat, dict) and first_cat.get("id") and first_cat["id"] != "__home__":
+            cand_cats.append((str(first_cat["id"]), str(first_cat.get("title") or first_cat["id"])))
+
+        last_err = ""
+        saw_empty = False
         async with sem:
-            try:
-                res = await client.browse(
-                    pid, p["title"], "__home__", "推荐/最新", page=1, proxy_url=proxy_url
-                )
-                cnt = len(res.get("items") or [])
-                return {
-                    "provider_id": pid,
-                    "status": "ok" if cnt > 0 else "empty",
-                    "item_count": cnt,
-                    "error_msg": "" if cnt > 0 else "返回空列表",
-                }
-            except Exception as exc:
-                return {
-                    "provider_id": pid,
-                    "status": "error",
-                    "item_count": 0,
-                    "error_msg": str(exc)[:180],
-                }
+            for cid, ctitle in cand_cats:
+                for attempt in range(2):
+                    try:
+                        res = await client.browse(
+                            pid, ptitle, cid, ctitle, page=1, proxy_url=proxy_url
+                        )
+                        cnt = len(res.get("items") or [])
+                        if cnt > 0:
+                            return {
+                                "provider_id": pid,
+                                "status": "ok",
+                                "item_count": cnt,
+                                "error_msg": "",
+                            }
+                        saw_empty = True
+                        break
+                    except Exception as exc:
+                        last_err = f"{type(exc).__name__}: {exc}".strip(": ")[:180]
+                        if attempt == 0:
+                            await asyncio.sleep(0.5)
+        if saw_empty:
+            return {
+                "provider_id": pid,
+                "status": "empty",
+                "item_count": 0,
+                "error_msg": "返回空列表",
+            }
+        return {
+            "provider_id": pid,
+            "status": "error",
+            "item_count": 0,
+            "error_msg": last_err or "请求超时或失败",
+        }
 
     rows = await asyncio.gather(*[_probe(p) for p in providers])
     save_provider_health(rows)

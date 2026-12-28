@@ -157,7 +157,7 @@ async def _run_refresh(scope: str, provider_id: str = "") -> None:
                             empty_cnt_p += 1
                     except Exception as exc:
                         _STATE["fail_cats"] += 1
-                        last_err_p = str(exc)[:180]
+                        last_err_p = f"{type(exc).__name__}: {exc}".strip(": ")[:180]
                     finally:
                         _STATE["done_cats"] += 1
 
