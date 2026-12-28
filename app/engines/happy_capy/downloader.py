@@ -423,23 +423,28 @@ class DownloadManager:
                         )
                         return
 
-                # 单部视频也统一归入 HappyCapy/<组件名>/，不再按热播榜/推荐最新拆分
-                single_dir = DOWNLOAD_DIR / sanitize_name(provider_title, 60)
-                single_dir.mkdir(parents=True, exist_ok=True)
-                target_file = unique_dest_path(single_dir, show_name, ".mp4")
+                # 单部视频也统一按 Emby 剧集结构归档：HappyCapy/<组件名>/<视频名>/Season 01/E01.mp4
+                from .seasons import parse_season_info as _psi_single
+                _si_single = _psi_single(title)
+                _show_base = _si_single.get("canonical_base") or _si_single.get("base_title") or show_name
+                _s_num_single = int(_si_single.get("season_num") or 1)
+                _show_dir = DOWNLOAD_DIR / sanitize_name(provider_title, 60) / sanitize_name(_show_base, 80)
+                _season_dir = _show_dir / f"Season {_s_num_single:02d}"
+                _season_dir.mkdir(parents=True, exist_ok=True)
                 final_file = await self._download_single_stream(
-                    tid, ep["url"], ep["headers"], single_dir, target_file.stem, threads, proxy_url
+                    tid, ep["url"], ep["headers"], _season_dir, "E01", threads, proxy_url
                 )
                 size = final_file.stat().st_size
-                final_file = consolidate_same_title(single_dir, show_name, track_file=final_file) or final_file
                 try:
-                    from .emby_nfo import write_hc_movie_nfo
+                    from .emby_nfo import write_hc_series_nfo
                     await asyncio.to_thread(
-                        write_hc_movie_nfo,
-                        final_file,
-                        title,
+                        write_hc_series_nfo,
+                        _show_dir,
+                        _season_dir,
+                        _show_base,
                         provider_title,
                         category_title,
+                        _s_num_single,
                         str(task.get("poster_url") or ""),
                         proxy_url,
                     )
@@ -450,10 +455,10 @@ class DownloadManager:
                     lp = create_search_hardlink(final_file, extract_search_keyword(category_title), show_name)
                     if lp:
                         link_note = "（已硬链接至搜索目录）"
-                mark_downloaded(provider_id, item_id, title, str(final_file), size, episode_count=1)
+                mark_downloaded(provider_id, item_id, title, str(_season_dir), size, episode_count=1)
                 update_task(
                     tid, status="completed", progress=100, speed=f"完成{link_note}",
-                    file_path=str(final_file), file_size=size, error_msg="",
+                    file_path=str(_season_dir), file_size=size, error_msg="",
                 )
                 return
 

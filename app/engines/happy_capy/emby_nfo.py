@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import ssl
+import subprocess
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -15,33 +16,68 @@ _MERGED_RANGE_RE = re.compile(r"^E(\d{1,5})-E(\d{1,5})\.(mp4|mkv|mov|m4v)$", re.
 _SINGLE_EP_RE = re.compile(r"^E(\d{1,5})\.(mp4|mkv|mov|m4v)$", re.IGNORECASE)
 
 
-def _download_poster_if_missing(poster_url: str, target: Path, proxy_url: str = "") -> bool:
-    """尝试拉取剧集封面到 poster.jpg，失败静默跳过，绝不阻塞主流程。"""
-    url = (poster_url or "").strip()
-    if not url.startswith(("http://", "https://")):
+_PLACEHOLDER_URL_KEYS = ("cover-placeholder", "logo-huangguo", "placeholder.", "default-cover", "loading.gif")
+_MIN_REAL_POSTER_BYTES = 8192  # 小于 8KB 通常是占位 logo 图，改为视频抽帧兜底
+
+
+def _extract_poster_from_video(video_file: Path, target: Path) -> bool:
+    """使用 ffmpeg 从视频第 8 秒（失败则第 1 秒）抽取高清画面作为 poster.jpg 兜底。"""
+    if not video_file.is_file():
         return False
-    if target.exists() and target.stat().st_size > 1024:
+    for ss in ("8", "1"):
+        try:
+            tmp = target.with_name(f".{target.stem}_tmp.jpg")
+            cmd = [
+                "ffmpeg", "-y", "-v", "error",
+                "-ss", ss, "-i", str(video_file),
+                "-frames:v", "1", "-f", "image2", "-q:v", "3",
+                str(tmp),
+            ]
+            proc = subprocess.run(cmd, capture_output=True, timeout=20)
+            if proc.returncode == 0 and tmp.exists() and tmp.stat().st_size > 2048:
+                tmp.replace(target)
+                return True
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
+    return False
+
+
+def _download_poster_if_missing(
+    poster_url: str,
+    target: Path,
+    proxy_url: str = "",
+    fallback_video: Path | None = None,
+) -> bool:
+    """尝试拉取剧集真实封面到 poster.jpg；拦截占位图，失败/无效时自动用视频抽帧兜底。"""
+    if target.exists() and target.stat().st_size >= _MIN_REAL_POSTER_BYTES:
         return True
-    try:
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        handlers: list[Any] = [urllib.request.HTTPSHandler(context=ctx)]
-        # 内网地址不走代理
-        is_local = any(h in url for h in ("127.0.0.1", "localhost", "192.168.", "10.", "172.16."))
-        if proxy_url and not is_local:
-            handlers.append(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
-        opener = urllib.request.build_opener(*handlers)
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with opener.open(req, timeout=10) as resp:
-            data = resp.read(5 * 1024 * 1024)
-        if len(data) > 1024:
-            tmp = target.with_suffix(".jpg.tmp")
-            tmp.write_bytes(data)
-            tmp.replace(target)
-            return True
-    except Exception:
-        pass
+    url = (poster_url or "").strip()
+    low_url = url.lower()
+    is_placeholder = any(k in low_url for k in _PLACEHOLDER_URL_KEYS)
+    if url.startswith(("http://", "https://")) and not is_placeholder:
+        try:
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            handlers: list[Any] = [urllib.request.HTTPSHandler(context=ctx)]
+            is_local = any(h in url for h in ("127.0.0.1", "localhost", "192.168.", "10.", "172.16."))
+            if proxy_url and not is_local:
+                handlers.append(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+            opener = urllib.request.build_opener(*handlers)
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with opener.open(req, timeout=10) as resp:
+                data = resp.read(5 * 1024 * 1024)
+            if len(data) >= _MIN_REAL_POSTER_BYTES:
+                tmp = target.with_suffix(".jpg.tmp")
+                tmp.write_bytes(data)
+                tmp.replace(target)
+                return True
+        except Exception:
+            pass
+    # 封面缺失 / 拉取失败 / 命中占位图 -> 用视频真实画面抽帧兜底
+    if fallback_video is not None:
+        return _extract_poster_from_video(fallback_video, target)
     return False
 
 
@@ -127,9 +163,6 @@ def write_hc_series_nfo(
         tvshow_nfo.write_text(tv_xml, encoding="utf-8")
         written += 1
 
-    if poster_url:
-        _download_poster_if_missing(poster_url, show_dir / "poster.jpg", proxy_url)
-
     # 2) 季目录 season.nfo（独立 Season XX 子目录时写入）
     if season_dir.resolve() != show_dir.resolve():
         season_nfo = season_dir / "season.nfo"
@@ -147,6 +180,7 @@ def write_hc_series_nfo(
             written += 1
 
     # 3) 扫描季目录内所有分集/合并卷视频文件，生成同名 <episodedetails> .nfo
+    first_video: Path | None = None
     for f in sorted(season_dir.iterdir()):
         if not f.is_file():
             continue
@@ -154,6 +188,8 @@ def write_hc_series_nfo(
         m_single = _SINGLE_EP_RE.match(f.name)
         if not m_range and not m_single:
             continue
+        if first_video is None:
+            first_video = f
         ep_nfo = f.with_suffix(".nfo")
         if ep_nfo.exists():
             continue
@@ -177,5 +213,8 @@ def write_hc_series_nfo(
         )
         ep_nfo.write_text(ep_xml, encoding="utf-8")
         written += 1
+
+    # 4) 确保主剧目录拥有真实海报 poster.jpg（拦截占位图，缺失时用第 1 集视频抽帧兜底）
+    _download_poster_if_missing(poster_url, show_dir / "poster.jpg", proxy_url, fallback_video=first_video)
 
     return {"enabled": True, "written": written}
