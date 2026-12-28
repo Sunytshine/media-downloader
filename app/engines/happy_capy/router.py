@@ -532,6 +532,39 @@ async def _find_series_seasons_core(
         if (x.get("season_info") or {}).get("is_multi_season")
     ]
     has_s01 = any(int((x.get("season_info") or {}).get("season_num") or 0) == 1 for x in known_seasons)
+    # 1) 当同一季号出现多条候选时（如主剧 S01 与衍生/外传《云鹤劫》S01），只保留最匹配的唯一正牌季，其余标为 _alt_dup 默认不勾选
+    by_snum: dict[int, list[dict[str, Any]]] = {}
+    for x in known_seasons:
+        sn = int((x.get("season_info") or {}).get("season_num") or 0)
+        if sn > 0:
+            by_snum.setdefault(sn, []).append(x)
+    norm_tgt = _sre.sub(r"[\s·\-_:：（）\(\)\[\]【】,，。!！?？]+", "", target_base).lower()
+    for sn, grp in by_snum.items():
+        if len(grp) <= 1:
+            continue
+        def _score_same_season(x: dict[str, Any]) -> tuple[int, int, int]:
+            c_base = str((x.get("season_info") or {}).get("base_title") or x.get("title") or "")
+            norm_cb = _sre.sub(r"[\s·\-_:：（）\(\)\[\]【】,，。!！?？]+", "", c_base).lower()
+            exact_base = 1 if norm_cb == norm_tgt else 0
+            eps = _ep_cnt(x)
+            sid_val = int(str(x.get("item_id") or "0")) if str(x.get("item_id") or "").isdigit() else 0
+            return (exact_base, eps, sid_val)
+        grp.sort(key=_score_same_season, reverse=True)
+        for alt in grp[1:]:
+            r_alt = str(alt.get("remark") or "").strip()
+            alt["remark"] = f"衍生/同名版 · {r_alt}" if r_alt else "衍生/同名版"
+            alt["_alt_dup"] = True
+
+    # 2) 若已有明确 S01，则其余无季号同名条目一律标为 _alt_dup（疑似同名版，沉底且默认不勾选）
+    if has_s01:
+        for it in items:
+            si = it.get("season_info") or {}
+            if not si.get("is_multi_season") and not it.get("_alt_dup"):
+                r_dup = str(it.get("remark") or "").strip()
+                it["remark"] = f"疑似同名版 · {r_dup}" if r_dup else "疑似同名版"
+                it["_alt_dup"] = True
+
+    # 3) 若缺失 S01 但存在同名无季号候选，按真名精确度 + 发布时间紧邻度 + 集数接近度评出唯一「推荐S01」
     if not has_s01 and known_seasons:
         s02_ref = min(known_seasons, key=lambda x: int((x.get("season_info") or {}).get("season_num") or 999))
         ref_id = int(str(s02_ref.get("item_id") or "0")) if str(s02_ref.get("item_id") or "").isdigit() else 0
@@ -543,12 +576,10 @@ async def _find_series_seasons_core(
             if not si.get("is_multi_season") and (ref_id <= 0 or (sid.isdigit() and int(sid) < ref_id)):
                 cand_s01.append(it)
         if cand_s01:
-            # 计算评分
             def _score_s01(x: dict[str, Any]) -> tuple[int, int, int]:
                 t_raw = str(x.get("title") or "").strip()
                 exact_match = 1 if t_raw == target_base else 0
                 sid_val = int(str(x.get("item_id") or "0")) if str(x.get("item_id") or "").isdigit() else 0
-                # 距离 ref_id 越近（即 -abs(ref_id - sid_val) 越大）越优先
                 closeness = -abs(ref_id - sid_val) if (ref_id > 0 and sid_val > 0) else 0
                 eps = _ep_cnt(x)
                 ep_score = -abs(eps - ref_eps) if (eps > 0 and ref_eps > 0) else -9999
@@ -566,7 +597,7 @@ async def _find_series_seasons_core(
 
     items.sort(
         key=lambda x: (
-            0 if x.get("_recommended_s01") else (1 if (x.get("season_info") or {}).get("is_multi_season") else (3 if x.get("_alt_dup") else 2)),
+            3 if x.get("_alt_dup") else (0 if x.get("_recommended_s01") else (1 if (x.get("season_info") or {}).get("is_multi_season") else 2)),
             int((x.get("season_info") or {}).get("season_num") or 0),
             -(int(str(x.get("item_id") or "0")) if str(x.get("item_id") or "").isdigit() else 0),
             str(x.get("title") or ""),
