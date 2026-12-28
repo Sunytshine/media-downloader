@@ -1,6 +1,7 @@
 """Happy Capy 在线选集解析与轻量流式透传模块（支持 Range 与 HLS m3u8 重写）。"""
 from __future__ import annotations
 
+import json
 import re
 import threading
 import time
@@ -14,7 +15,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import Response, StreamingResponse
 
-from app.core.config import load_global_settings
+from app.core.config import HC_CONFIG_DIR, load_global_settings
 from .client import HappyCapyClient
 from .config import load_settings
 from .db import get_downloaded_record, get_provider_proxy
@@ -35,8 +36,44 @@ _EP_CACHE_MAX = 80
 # 播放流 token 映射表（彻底防 SSRF 并避免超长/暴露上游 Headers）
 _TOKEN_LOCK = threading.Lock()
 _TOKEN_MAP: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
-_TOKEN_TTL = 6 * 3600.0
+_TOKEN_TTL = 24 * 3600.0
 _TOKEN_MAX = 15000
+_TOKEN_FILE = HC_CONFIG_DIR / "stream_tokens.json"
+_TOKEN_LAST_SAVE = 0.0
+_TOKEN_LOADED = False
+
+
+def _load_tokens_once() -> None:
+    global _TOKEN_LOADED
+    if _TOKEN_LOADED:
+        return
+    _TOKEN_LOADED = True
+    try:
+        if _TOKEN_FILE.exists():
+            raw = json.loads(_TOKEN_FILE.read_text(encoding="utf-8"))
+            now = time.time()
+            for tok, item in (raw or {}).items():
+                if isinstance(item, list) and len(item) == 2 and (now - float(item[0])) <= _TOKEN_TTL:
+                    _TOKEN_MAP[str(tok)] = (float(item[0]), dict(item[1]))
+    except Exception:
+        pass
+
+
+def _save_tokens_throttled(force: bool = False) -> None:
+    global _TOKEN_LAST_SAVE
+    now = time.time()
+    if not force and (now - _TOKEN_LAST_SAVE) < 5.0:
+        return
+    _TOKEN_LAST_SAVE = now
+    try:
+        HC_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        # 仅持久化最近 1500 条有效 token，防止文件过大
+        items = list(_TOKEN_MAP.items())[-1500:]
+        tmp = _TOKEN_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(dict(items), ensure_ascii=False), encoding="utf-8")
+        tmp.replace(_TOKEN_FILE)
+    except Exception:
+        pass
 
 _URI_ATTR_RE = re.compile(r'URI="([^"]+)"')
 _VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".ts"}
@@ -89,16 +126,19 @@ def _register_token(url: str, headers: dict[str, str], use_proxy: bool) -> str:
     tok = uuid.uuid4().hex
     entry = {"url": url, "headers": dict(headers or {}), "use_proxy": bool(use_proxy)}
     with _TOKEN_LOCK:
+        _load_tokens_once()
         _TOKEN_MAP[tok] = (now, entry)
         _TOKEN_MAP.move_to_end(tok)
         while len(_TOKEN_MAP) > _TOKEN_MAX:
             _TOKEN_MAP.popitem(last=False)
+        _save_tokens_throttled()
     return tok
 
 
 def _lookup_token(tok: str) -> dict[str, Any]:
     now = time.time()
     with _TOKEN_LOCK:
+        _load_tokens_once()
         hit = _TOKEN_MAP.get(tok)
         if not hit or (now - hit[0]) > _TOKEN_TTL:
             raise HTTPException(status_code=404, detail="播放链接已过期，请重新点击该集")

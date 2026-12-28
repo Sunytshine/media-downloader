@@ -1280,23 +1280,51 @@ async function _copyTextSafe(text, okMsg = "已复制") {
   }
 }
 
-function _launchExternalPlayer(player, url) {
-  if (!url) { toast("暂无可用播放地址"); return; }
-  const full = /^https?:\/\//i.test(url) ? url : (location.origin + url);
+function _pauseAllWebPlayers() {
+  for (const id of ["hcpVideo", "mvVideo", "mvAudio"]) {
+    const el = $(id);
+    if (el && !el.paused) {
+      try { el.pause(); } catch {}
+    }
+  }
+  try { _hcpSaveProgress(true); } catch {}
+}
+
+function _launchExternalPlayer(player, url, absPath = "", seekSec = 0) {
+  if (!url && !absPath) { toast("暂无可用播放地址"); return; }
+  const full = url ? (/^https?:\/\//i.test(url) ? url : (location.origin + url)) : "";
   if (player === "copy") { _copyTextSafe(full, "已复制播放直链"); return; }
+  // 启用外部播放时自动暂停网页端播放并保存当前进度
+  _pauseAllWebPlayers();
+  const s = Math.max(0, Math.floor(Number(seekSec) || 0));
+  const seekSuffix = s > 2 ? `#t=${s}` : "";
+  // 自动同步复制直链到剪贴板，便于兜底（在 PotPlayer 内按 Ctrl+U 粘贴即可秒播）
+  if (full && navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(full).catch(() => {});
+  }
   let href = "";
-  if (player === "potplayer") href = `potplayer://${full}`;
-  else if (player === "vlc") href = `vlc://${full}`;
-  else if (player === "infuse") href = `infuse://x-callback-url/play?url=${encodeURIComponent(full)}`;
-  else if (player === "nplayer") href = full.replace(/^https?:\/\//i, (m) => m.toLowerCase().startsWith("https") ? "nplayer-https://" : "nplayer-http://");
-  else if (player === "mx") href = `intent://${full.replace(/^https?:\/\//i, "")}#Intent;scheme=${full.startsWith("https") ? "https" : "http"};type=video/*;end`;
+  if (player === "potplayer") {
+    // 局域网文件优先尝试 SMB 本地路径直开（最稳无编码问题）；在线流用标准 http 直链
+    const smb = absPath ? _toSmbPath(absPath) : "";
+    const target = smb || full;
+    href = `potplayer://${target}${seekSuffix}`;
+  } else if (player === "vlc") {
+    href = `vlc://${full}${seekSuffix}`;
+  } else if (player === "infuse") {
+    href = `infuse://x-callback-url/play?url=${encodeURIComponent(full)}`;
+  } else if (player === "nplayer") {
+    href = full.replace(/^https?:\/\//i, (m) => m.toLowerCase().startsWith("https") ? "nplayer-https://" : "nplayer-http://");
+  } else if (player === "mx") {
+    href = `intent://${full.replace(/^https?:\/\//i, "")}#Intent;scheme=${full.startsWith("https") ? "https" : "http"};type=video/*;end`;
+  }
   if (href) {
     const a = document.createElement("a");
     a.href = href;
     document.body.appendChild(a);
     a.click();
     a.remove();
-    toast(`已尝试唤起 ${player}（若未安装请先安装或选“复制直链”）`, 3200);
+    const hint = s > 2 ? `（已带进度 ${_hcpFmtSec(s)} 续播，网页已暂停）` : "（网页已暂停）";
+    toast(`已唤起 ${player}${hint}`, 4200);
   }
 }
 
@@ -1822,6 +1850,7 @@ function bindEvents() {
 
   // 有声书 / 播客（文件转有声书 + 多节点 TTS）
   let _podTtsCfg = { nodes: [], edge_voices: [], fallback_to_edge: true };
+  let _podTtsNodeInited = false;
   const _podNodeStatus = {}; // id -> { ok, msg }
 
   const podPlayVoicePreview = () => {
@@ -1858,10 +1887,13 @@ function bindEvents() {
     _podTtsCfg = cfg || _podTtsCfg;
     const nodeSel = $("podTtsNode");
     if (nodeSel) {
-      const prev = nodeSel.value || cfg.default_node_id || "nas_edge";
-      nodeSel.innerHTML = `<option value="nas_edge">NAS 内置 edge-tts（默认）</option>` +
-        (cfg.nodes || []).map((n) => `<option value="${esc(n.id)}">${esc(n.name)}（${esc(n.url.replace(/^https?:\/\//, "").split("/")[0])}）</option>`).join("");
-      nodeSel.value = [...nodeSel.options].some((o) => o.value === prev) ? prev : "nas_edge";
+      const defId = cfg.default_node_id || "nas_edge";
+      const prev = _podTtsNodeInited ? (nodeSel.value || defId) : defId;
+      const nasSuffix = defId === "nas_edge" ? "（默认）" : "（兜底）";
+      nodeSel.innerHTML = `<option value="nas_edge">NAS 内置 edge-tts${nasSuffix}</option>` +
+        (cfg.nodes || []).map((n) => `<option value="${esc(n.id)}">${esc(n.name)}${n.id === defId ? "（默认）" : ""}（${esc(n.url.replace(/^https?:\/\//, "").split("/")[0])}）</option>`).join("");
+      nodeSel.value = [...nodeSel.options].some((o) => o.value === prev) ? prev : defId;
+      _podTtsNodeInited = true;
     }
     const vSel = $("podTtsVoice");
     if (vSel && Array.isArray(cfg.edge_voices)) {
@@ -2597,6 +2629,12 @@ async function init() {
           }
         } catch {}
       }
+      if (srvFields.playerPrefs) {
+        try {
+          const pp = JSON.parse(String(srvFields.playerPrefs));
+          if (pp && typeof pp === "object") _playerApplyPrefs(pp, false);
+        } catch {}
+      }
     }).catch(() => { _uiPrefsLoaded = true; }),
     api(`${HC_API}/providers`).then((p) => {
       state.hc.providers = p.providers || [];
@@ -3017,7 +3055,11 @@ function mfBindEvents() {
     $("mvExtPlayerSel").onchange = () => {
       const p = $("mvExtPlayerSel").value;
       $("mvExtPlayerSel").value = "";
-      if (p && mvState.currentUrl) _launchExternalPlayer(p, mvState.currentUrl);
+      const cur = (mvState.items || [])[mvState.idx];
+      const abs = (cur && cur.abs_path) || "";
+      const mvEl = ($("mvVideo") && !$("mvVideo").classList.contains("hidden")) ? $("mvVideo") : $("mvAudio");
+      const sec = mvEl ? Math.floor(Number(mvEl.currentTime || 0)) : 0;
+      if (p && (mvState.currentUrl || abs)) _launchExternalPlayer(p, mvState.currentUrl, abs, sec);
     };
   }
   if ($("mvPrevBtn")) {
@@ -3038,7 +3080,13 @@ function mfBindEvents() {
     }
   };
   if ($("mvVideo")) {
+    _playerBindPersist($("mvVideo"));
     $("mvVideo").addEventListener("ended", _handleMediaEnded);
+    if ($("mvAudio")) _playerBindPersist($("mvAudio"));
+    if ($("mvAutoNextBox")) {
+      $("mvAutoNextBox").checked = _playerReadPrefs().autoNext;
+      $("mvAutoNextBox").onchange = () => _playerSavePrefs({ autoNext: $("mvAutoNextBox").checked }, true);
+    }
     $("mvVideo").addEventListener("error", () => {
       const v = $("mvVideo");
       if (!v.getAttribute("src")) return;
@@ -3154,6 +3202,69 @@ async function hsLoadSeasons(customKw = "") {
 }
 
 /* ---------- Happy Capy 在线选集与多季连播播放器 ---------- */
+const PLAYER_PREFS_KEY = "md_player_prefs_v1";
+function _playerReadPrefs() {
+  try {
+    const d = JSON.parse(localStorage.getItem(PLAYER_PREFS_KEY) || "{}");
+    return {
+      volume: (typeof d.volume === "number" && d.volume >= 0 && d.volume <= 1) ? d.volume : 1.0,
+      muted: Boolean(d.muted),
+      playbackRate: (typeof d.playbackRate === "number" && d.playbackRate >= 0.25 && d.playbackRate <= 4) ? d.playbackRate : 1.0,
+      autoNext: d.autoNext !== false,
+    };
+  } catch { return { volume: 1.0, muted: false, playbackRate: 1.0, autoNext: true }; }
+}
+
+function _playerSavePrefs(patch, syncServer = true) {
+  const cur = _playerReadPrefs();
+  const next = { ...cur, ...patch };
+  try { localStorage.setItem(PLAYER_PREFS_KEY, JSON.stringify(next)); } catch {}
+  if (syncServer) scheduleSyncUiPrefsToServer({ fields: { playerPrefs: JSON.stringify(next) } });
+  return next;
+}
+
+function _playerApplyToEl(el) {
+  if (!el) return;
+  const p = _playerReadPrefs();
+  try {
+    el.volume = p.volume;
+    el.muted = p.muted;
+    el.playbackRate = p.playbackRate;
+  } catch {}
+}
+
+function _playerApplyPrefs(obj, syncServer = false) {
+  const p = _playerSavePrefs(obj, syncServer);
+  for (const id of ["hcpVideo", "mvVideo", "mvAudio"]) _playerApplyToEl($(id));
+  for (const cid of ["hcpAutoNext", "mvAutoNextBox"]) {
+    if ($(cid)) $(cid).checked = Boolean(p.autoNext);
+  }
+}
+
+function _playerBindPersist(el) {
+  if (!el || el.dataset.prefsBound === "1") return;
+  el.dataset.prefsBound = "1";
+  let _applying = false;
+  const apply = () => {
+    _applying = true;
+    _playerApplyToEl(el);
+    setTimeout(() => { _applying = false; }, 120);
+  };
+  el.addEventListener("loadedmetadata", apply);
+  el.addEventListener("canplay", apply);
+  el.addEventListener("volumechange", () => {
+    if (_applying) return;
+    _playerSavePrefs({ volume: el.volume, muted: el.muted }, true);
+  });
+  el.addEventListener("ratechange", () => {
+    if (_applying) return;
+    if (el.playbackRate >= 0.25 && el.playbackRate <= 4) {
+      _playerSavePrefs({ playbackRate: el.playbackRate }, true);
+    }
+  });
+  apply();
+}
+
 const hcpState = {
   item: null,
   seasons: [],
@@ -3373,9 +3484,12 @@ function _hcpAttachStream(info, resumeSec = 0) {
   const v = $("hcpVideo");
   if (!v) return;
   _hcpDestroyHls();
+  _playerBindPersist(v);
+  _playerApplyToEl(v);
   const src = info.stream_url;
   const isHls = Boolean(info.is_hls);
   const applySeekAndPlay = () => {
+    _playerApplyToEl(v);
     if (resumeSec > 2) {
       try {
         if (!v.duration || resumeSec < v.duration - 4) v.currentTime = resumeSec;
@@ -3532,34 +3646,45 @@ async function hcOpenPlayerModal(item) {
       const cur = hcpState.item;
       const ep = (hcpState.episodes || [])[hcpState.curEpIdx];
       if (!cur || !ep) return;
-      const key = `${cur.provider_id}|${cur.item_id}|${ep.index || (hcpState.curEpIdx + 1)}`;
-      const info = hcpState.prefetch[key];
-      if (!info || !info.stream_url) { toast("当前集尚未解析完成，请稍候"); return; }
-      _launchExternalPlayer(p, info.stream_url);
+      const epIdx = ep.index || (hcpState.curEpIdx + 1);
+      const sec = $("hcpVideo") ? Math.floor(Number($("hcpVideo").currentTime || 0)) : 0;
+      if (p === "copy") {
+        const key = `${cur.provider_id}|${cur.item_id}|${epIdx}`;
+        const info = hcpState.prefetch[key];
+        const target = (info && info.stream_url) || `/api/engines/happy_capy/ep_stream?provider_id=${encodeURIComponent(cur.provider_id)}&item_id=${encodeURIComponent(cur.item_id)}&ep=${epIdx}`;
+        _launchExternalPlayer("copy", target);
+        return;
+      }
+      // 传入整季懒解析 .m3u 播放列表，PotPlayer / VLC 可直接自动连播全季！
+      const qs = new URLSearchParams({
+        provider_id: cur.provider_id,
+        item_id: cur.item_id,
+        start_ep: String(epIdx),
+        title: cur.title || "playlist",
+      });
+      const m3uUrl = `/api/engines/happy_capy/playlist.m3u?${qs.toString()}`;
+      _launchExternalPlayer(p, m3uUrl, "", sec);
     };
   }
   if ($("hcpExportM3uBtn")) {
     $("hcpExportM3uBtn").onclick = () => {
       const cur = hcpState.item;
       if (!cur) return;
-      const lines = ["#EXTM3U"];
-      for (const ep of (hcpState.episodes || [])) {
-        const key = `${cur.provider_id}|${cur.item_id}|${ep.index}`;
-        const info = hcpState.prefetch[key];
-        if (!info || !info.stream_url) continue;
-        const full = /^https?:\/\//i.test(info.stream_url) ? info.stream_url : (location.origin + info.stream_url);
-        lines.push(`#EXTINF:-1,${cur.title} - ${ep.title || `第${ep.episode_number}集`}`);
-        lines.push(full);
-      }
-      if (lines.length <= 1) { toast("暂无已解析的集数可导出"); return; }
-      const blob = new Blob([lines.join("\n") + "\n"], { type: "audio/x-mpegurl;charset=utf-8" });
+      const ep = (hcpState.episodes || [])[hcpState.curEpIdx];
+      const epIdx = ep ? (ep.index || (hcpState.curEpIdx + 1)) : 1;
+      const qs = new URLSearchParams({
+        provider_id: cur.provider_id,
+        item_id: cur.item_id,
+        start_ep: String(epIdx),
+        title: cur.title || "playlist",
+      });
       const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
+      a.href = `${HC_API}/playlist.m3u?${qs.toString()}`;
       a.download = `${(cur.title || "playlist").replace(/[\\/:*?"<>|]/g, "_")}.m3u`;
       document.body.appendChild(a);
       a.click();
       a.remove();
-      toast(`已导出 .m3u（含 ${(lines.length - 1) / 2} 集已解析地址）`);
+      toast(`已导出全季 .m3u（从第 ${epIdx} 集开始，支持连播）`);
     };
   }
   document.onkeydown = (ev) => {
@@ -3581,8 +3706,13 @@ async function hcOpenPlayerModal(item) {
   };
   const v = $("hcpVideo");
   if (v) {
+    _playerBindPersist(v);
     v.onended = _hcpHandleEnded;
     v.onpause = () => _hcpSaveProgress(true);
+  }
+  if ($("hcpAutoNext")) {
+    $("hcpAutoNext").checked = _playerReadPrefs().autoNext;
+    $("hcpAutoNext").onchange = () => _playerSavePrefs({ autoNext: $("hcpAutoNext").checked }, true);
   }
   if (hcpState.saveTimer) clearInterval(hcpState.saveTimer);
   hcpState.saveTimer = setInterval(() => _hcpSaveProgress(true), 6000);

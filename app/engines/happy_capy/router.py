@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import capy_backup
@@ -709,6 +709,52 @@ async def stream_proxied_media(
     token: str = Query(..., min_length=8),
 ) -> Response:
     return await hc_player.proxy_stream(token, range_header=request.headers.get("range"))
+
+
+@router.get("/ep_stream")
+async def lazy_episode_stream(
+    provider_id: str = Query(...),
+    item_id: str = Query(...),
+    ep: int = Query(1, ge=1),
+) -> RedirectResponse:
+    """供外部播放器 .m3u 使用的懒解析入口：播到哪集再实时解析并 302 跳转至 /stream?token=..."""
+    info = await hc_player.resolve_play_url(provider_id, item_id, ep)
+    return RedirectResponse(url=info["stream_url"], status_code=302)
+
+
+@router.get("/playlist.m3u")
+async def export_season_m3u(
+    request: Request,
+    provider_id: str = Query(...),
+    item_id: str = Query(...),
+    start_ep: int = Query(1, ge=1),
+    title: str = Query("playlist"),
+) -> Response:
+    """生成整季完整 .m3u 播放列表（从 start_ep 开始懒解析，PotPlayer/VLC 可无缝连播整季）。"""
+    from urllib.parse import quote as _q
+
+    data = await hc_player.list_episodes(provider_id, item_id, force=False)
+    eps = data.get("episodes") or []
+    base = str(request.base_url).rstrip("/")
+    lines = ["#EXTM3U"]
+    for ep in eps:
+        idx = int(ep.get("index") or 1)
+        if idx < start_ep:
+            continue
+        ep_title = str(ep.get("title") or f"第{ep.get('episode_number') or idx}集")
+        ep_url = f"{base}/api/engines/happy_capy/ep_stream?provider_id={_q(provider_id, safe='')}&item_id={_q(item_id, safe='')}&ep={idx}"
+        lines.append(f"#EXTINF:-1,{title} - {ep_title}")
+        lines.append(ep_url)
+    safe_name = "".join(ch if ch not in '\\/:*?"<>|' else "_" for ch in title).strip() or "playlist"
+    body = ("\r\n".join(lines) + "\r\n").encode("utf-8")
+    return Response(
+        content=body,
+        media_type="audio/x-mpegurl; charset=utf-8",
+        headers={
+            "Content-Disposition": f"inline; filename*=UTF-8''{_q(safe_name)}.m3u",
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.get("/seasons")
