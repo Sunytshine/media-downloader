@@ -149,11 +149,16 @@ async def proxy_hc_cover(
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise HTTPException(status_code=400, detail="无效的封面 URL")
     host = parsed.hostname.lower()
-    # 防 SSRF：拦截除 192.168.x.x:8789 外的内网地址
+    # 防 SSRF：仅放行当前配置的 widgets_url 所在内网主机端口，拦截其余内网地址
     try:
         ip = _ipaddr.ip_address(host)
-        if (ip.is_private or ip.is_loopback or ip.is_link_local) and not (host == "192.168.x.x" and parsed.port == 8789):
-            raise HTTPException(status_code=400, detail="禁止访问内网地址")
+        if ip.is_private or ip.is_loopback or ip.is_link_local:
+            cfg_url = str(load_settings().get("widgets_url") or "").strip()
+            cfg_parsed = _urlparse(cfg_url) if cfg_url else None
+            allowed_host = (cfg_parsed.hostname or "").lower() if cfg_parsed else ""
+            allowed_port = cfg_parsed.port if cfg_parsed else None
+            if not (allowed_host and host == allowed_host and parsed.port == allowed_port):
+                raise HTTPException(status_code=400, detail="禁止访问内网地址")
     except ValueError:
         pass
 

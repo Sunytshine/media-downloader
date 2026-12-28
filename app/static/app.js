@@ -1328,7 +1328,7 @@ async function podLoadState() {
 function _toSmbPath(absPath) {
   const s = String(absPath || "").trim();
   if (!s) return "";
-  const host = (location && location.hostname) || "192.168.x.x";
+  const host = (location && location.hostname) || "YOUR_NAS_IP";
   if (s.startsWith("/downloads/")) return `\\\\${host}\\downloads\\` + s.slice("/downloads/".length).replace(/\//g, "\\");
   if (s.startsWith("/audiobooks/")) return `\\\\${host}\\audiobooks\\` + s.slice("/audiobooks/".length).replace(/\//g, "\\");
   return s.replace(/\//g, "\\");
