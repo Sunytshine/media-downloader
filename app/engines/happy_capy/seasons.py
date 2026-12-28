@@ -174,4 +174,16 @@ def matches_series_base(candidate_title: str, base_title: str, short_keyword: st
         if len(norm_short) >= 4 and norm_cand_base.startswith(norm_short):
             return True
 
+    # 3) 长剧名（>=8字）高相似度容错：兼容第一季与后续季相差 1~2 个虚词的情况
+    #    （如 "我开五金店，顾客问我买航母" vs "我开五金店，顾客却问我买航母第二季"）
+    if (
+        norm_cand_base
+        and norm_target_base
+        and min(len(norm_cand_base), len(norm_target_base)) >= 8
+        and abs(len(norm_cand_base) - len(norm_target_base)) <= 2
+    ):
+        from difflib import SequenceMatcher
+        if SequenceMatcher(None, norm_cand_base, norm_target_base).ratio() >= 0.88:
+            return True
+
     return False
