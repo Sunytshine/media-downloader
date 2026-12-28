@@ -1780,7 +1780,8 @@ function bindEvents() {
           const scopeLabel = s.scope === "single"
             ? `【${s.target_provider_title || "当前组件"}全类】`
             : s.scope === "daily" ? "【每日自动刷新】" : "【全部组件】";
-          toast(`${scopeLabel}缓存刷新完成：${s.total_providers} 个组件 · 成功 ${s.ok_cats}/${s.total_cats} 类（耗时 ${s.duration_sec}s）`, 5500);
+          toast(`${scopeLabel}缓存与组件状态刷新完成：${s.total_providers} 个组件 · 成功 ${s.ok_cats}/${s.total_cats} 类（耗时 ${s.duration_sec}s）`, 5500);
+          try { await hcLoadProviders(); } catch {}
           if (hcCur()) hcLoadBrowse(false);
         }
       } catch {

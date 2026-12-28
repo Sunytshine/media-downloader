@@ -20,7 +20,7 @@ from .browse_cache import (
 )
 from .client import HappyCapyClient
 from .config import load_settings
-from .db import get_provider_proxy, load_providers
+from .db import get_provider_proxy, load_providers, save_provider_health
 
 _STATE: dict[str, Any] = {
     "running": False,
@@ -130,7 +130,13 @@ async def _run_refresh(scope: str, provider_id: str = "") -> None:
             use_proxy = get_provider_proxy(pid)
             proxy_url = proxy_base if (use_proxy and proxy_base) else None
 
+            ok_cnt_p = 0
+            empty_cnt_p = 0
+            max_items_p = 0
+            last_err_p = ""
+
             async def _fetch_cat(cat: dict[str, str]) -> None:
+                nonlocal ok_cnt_p, empty_cnt_p, max_items_p, last_err_p
                 cid = cat["id"]
                 ctitle = cat["title"]
                 async with sem:
@@ -139,17 +145,42 @@ async def _run_refresh(scope: str, provider_id: str = "") -> None:
                         res = await client.browse(
                             pid, ptitle, cid, ctitle, 1, proxy_url=proxy_url
                         )
-                        if res and res.get("items"):
+                        items = (res or {}).get("items") or []
+                        if items:
                             set_cached_browse(pid, cid, 1, res, keep_all=keep_all)
                             _STATE["ok_cats"] += 1
+                            ok_cnt_p += 1
+                            if len(items) > max_items_p:
+                                max_items_p = len(items)
                         else:
                             _STATE["fail_cats"] += 1
-                    except Exception:
+                            empty_cnt_p += 1
+                    except Exception as exc:
                         _STATE["fail_cats"] += 1
+                        last_err_p = str(exc)[:180]
                     finally:
                         _STATE["done_cats"] += 1
 
             await asyncio.gather(*[_fetch_cat(c) for c in selected])
+            # 顺手同步更新组件健康状态（零额外网络请求，与「检测状态」一致）
+            if ok_cnt_p > 0:
+                p_status, p_err = "ok", ""
+            elif empty_cnt_p > 0:
+                p_status, p_err = "empty", "返回空列表"
+            else:
+                p_status, p_err = "error", last_err_p or "请求失败"
+            try:
+                await asyncio.to_thread(
+                    save_provider_health,
+                    [{
+                        "provider_id": pid,
+                        "status": p_status,
+                        "item_count": max_items_p,
+                        "error_msg": p_err,
+                    }],
+                )
+            except Exception:
+                pass
             _STATE["done_providers"] += 1
     except asyncio.CancelledError:
         _STATE["error"] = "刷新任务已取消"
