@@ -1,6 +1,9 @@
 """Happy Capy 在线选集解析与轻量流式透传模块（支持 Range 与 HLS m3u8 重写）。"""
 from __future__ import annotations
 
+import base64
+import html as _html
+import ipaddress
 import json
 import re
 import threading
@@ -9,7 +12,7 @@ import uuid
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urljoin
+from urllib.parse import quote, urljoin, urlparse
 
 import httpx
 from fastapi import HTTPException
@@ -78,6 +81,47 @@ def _save_tokens_throttled(force: bool = False) -> None:
 _URI_ATTR_RE = re.compile(r'URI="([^"]+)"')
 _VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".ts"}
 _EP_NUM_RE = re.compile(r"(?:EP?|第)\s*(\d{1,4})\s*(?:集|话|期)?", re.IGNORECASE)
+_MAIN_TITLE_KEYS = {"正片", "超清正片", "高清正片", "完整版", "高清", "超清", "播放", "hd", "full", "第1集"}
+_REAL_EP_RE = re.compile(r"^(?:第\s*\d+\s*[集话期部]|ep?\s*\d+\b|p\s*\d+\b|part\s*\d+|上集|中集|下集|预告|花絮|番外)", re.IGNORECASE)
+# 跨影片推荐列表几乎 100% 相同的静态池组件（实测重复率 >= 90%，只保留第 1 集正片）
+_STATIC_FAKE_REC_PROVIDERS = {"ikanx", "xingkongyy"}
+
+
+def _mark_rec_episodes(episodes: list[dict[str, Any]], provider_id: str = "") -> list[dict[str, Any]]:
+    """智能识别「ep1=正片 + 后续为推荐视频」场景；静态重复池仅保留正片，真实推荐标短名称。"""
+    if len(episodes) < 2:
+        return episodes
+    t0 = str(episodes[0].get("title") or "").strip().lower()
+    is_main_key = (t0 in _MAIN_TITLE_KEYS) or t0.startswith("▶ 当前播放") or t0.startswith("当前播放")
+    rest = episodes[1:]
+    rec_like = sum(
+        1 for ep in rest
+        if len(str(ep.get("title") or "").strip()) >= 8 and not _REAL_EP_RE.match(str(ep.get("title") or "").strip())
+    )
+    if not is_main_key and rec_like < max(1, int(len(rest) * 0.8)):
+        return episodes
+    if rec_like < max(1, int(len(rest) * 0.6)):
+        return episodes
+    if provider_id in _STATIC_FAKE_REC_PROVIDERS:
+        episodes[0]["is_rec"] = False
+        episodes[0]["short_label"] = "正片"
+        return [episodes[0]]
+    episodes[0]["is_rec"] = False
+    episodes[0]["short_label"] = "正片"
+    main_t = str(episodes[0].get("title") or "").strip()
+    out = [episodes[0]]
+    seen_rec = {main_t} if main_t else set()
+    for ep in rest:
+        rt = str(ep.get("title") or "").strip()
+        if rt and rt in seen_rec:
+            continue
+        if rt:
+            seen_rec.add(rt)
+        short = rt[:10] + "…" if len(rt) > 10 else rt
+        ep["is_rec"] = True
+        ep["short_label"] = short
+        out.append(ep)
+    return out
 
 
 def _find_local_ep_map(provider_id: str, item_id: str) -> dict[int, Path]:
@@ -121,10 +165,10 @@ def _make_local_stream_url(fp: Path) -> str:
     return f"/api/media/stream?abs_path={quote(str(fp), safe='')}"
 
 
-def _register_token(url: str, headers: dict[str, str], use_proxy: bool) -> str:
+def _register_token(url: str, headers: dict[str, str], use_proxy: bool, fallback_url: str = "") -> str:
     now = time.time()
     tok = uuid.uuid4().hex
-    entry = {"url": url, "headers": dict(headers or {}), "use_proxy": bool(use_proxy)}
+    entry = {"url": url, "headers": dict(headers or {}), "use_proxy": bool(use_proxy), "fallback_url": str(fallback_url or "")}
     with _TOKEN_LOCK:
         _load_tokens_once()
         _TOKEN_MAP[tok] = (now, entry)
@@ -200,6 +244,9 @@ async def list_episodes(provider_id: str, item_id: str, force: bool = False) -> 
             ]
             result = {"provider_id": provider_id, "item_id": item_id, "title": title, "total": len(episodes), "episodes": episodes}
 
+        result["episodes"] = _mark_rec_episodes(result["episodes"], provider_id)
+        result["total"] = len(result["episodes"])
+
         if result["episodes"]:
             with _EP_CACHE_LOCK:
                 _EP_CACHE[key] = (now, result)
@@ -220,6 +267,55 @@ async def list_episodes(provider_id: str, item_id: str, force: bool = False) -> 
             local_cnt += 1
         out_eps.append(ec)
     return {**result, "episodes": out_eps, "local_count": local_cnt}
+
+
+_HC_STREAM_TOKEN_RE = re.compile(r"/api/v1/stream/([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+/")
+_FORCE_PROXY_DOMAINS = (
+    "twimg.com", "twitter.com", "x.com",
+    "redtube.com", "rdtcdn.com", "xvideos.com", "xv-cdn.com",
+    "xhamster.com", "xhcdn.com", "eporner.com", "ixxx-xnx.click",
+)
+
+
+def _unwrap_hc_stream_url(url: str) -> str:
+    """尝试解包 happy-capy /api/v1/stream/<b64>.<sig>/... 中包裹的真实 stream_url 并反转义 &amp;。"""
+    m = _HC_STREAM_TOKEN_RE.search(url or "")
+    if not m:
+        return url
+    b64_part = m.group(1)
+    pad = "=" * ((4 - len(b64_part) % 4) % 4)
+    try:
+        outer = json.loads(base64.urlsafe_b64decode((b64_part + pad).encode("ascii")).decode("utf-8"))
+        raw_r = outer.get("r")
+        inner = json.loads(raw_r) if isinstance(raw_r, str) else (raw_r if isinstance(raw_r, dict) else {})
+        real_u = _html.unescape(str(inner.get("stream_url") or "")).strip()
+        if real_u.startswith(("http://", "https://")):
+            return real_u
+    except Exception:
+        pass
+    return url
+
+
+def _is_private_host(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    if not host:
+        return False
+    if host in ("localhost", "127.0.0.1"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_private or ip.is_loopback or ip.is_link_local
+    except ValueError:
+        return False
+
+
+def _should_prefer_proxy(url: str, default_use_proxy: bool) -> bool:
+    if _is_private_host(url):
+        return False
+    host = (urlparse(url).hostname or "").lower()
+    if any(host == d or host.endswith("." + d) for d in _FORCE_PROXY_DOMAINS):
+        return True
+    return default_use_proxy
 
 
 async def resolve_play_url(provider_id: str, item_id: str, ep: int) -> dict[str, Any]:
@@ -244,15 +340,28 @@ async def resolve_play_url(provider_id: str, item_id: str, ep: int) -> dict[str,
     use_proxy = get_provider_proxy(provider_id)
 
     info = await client.resolve_stream_info(provider_id, item_id, ep_i)
-    raw_url = str(info.get("url") or "").strip()
-    if not raw_url:
+    orig_url = _html.unescape(str(info.get("url") or "").strip())
+    if not orig_url:
         raise HTTPException(status_code=404, detail="未解析到该集播放地址")
+    unwrapped = _unwrap_hc_stream_url(orig_url)
+    if unwrapped != orig_url:
+        # 仅当原始包装地址含 &amp; 时优先用解包反转义地址，并保留原始地址互备回退
+        if "&amp;" in orig_url or "twimg.com" in unwrapped.lower():
+            raw_url = unwrapped
+            fallback_url = orig_url
+        else:
+            raw_url = unwrapped
+            fallback_url = orig_url
+    else:
+        raw_url = orig_url
+        fallback_url = ""
+    use_proxy = _should_prefer_proxy(raw_url, use_proxy)
 
     headers = {str(k): str(v) for k, v in (info.get("headers") or {}).items() if v}
     if not any(k.lower() == "user-agent" for k in headers):
         headers["User-Agent"] = _UA
 
-    tok = _register_token(raw_url, headers, use_proxy)
+    tok = _register_token(raw_url, headers, use_proxy, fallback_url=fallback_url)
     return {
         "provider_id": provider_id,
         "item_id": item_id,
@@ -293,37 +402,81 @@ async def proxy_stream(token: str, range_header: str | None = None) -> Response:
     """轻量流式透传（支持 Range 进度条拖动 + HLS m3u8 实时重写，绝不落盘）。"""
     info = _lookup_token(token)
     url = info["url"]
+    fb_url = str(info.get("fallback_url") or "")
     headers = dict(info.get("headers") or {})
     if not any(k.lower() == "user-agent" for k in headers):
         headers["User-Agent"] = _UA
-    proxy_url = _get_proxy_url(bool(info.get("use_proxy")))
+
+    # 构造候选 (目标URL, 代理URL) 列表：自动兼顾解包直连/代理 + 原始内网包装流互备回退
+    candidate_pairs: list[tuple[str, str | None]] = []
+    def _add_url_attempts(u: str) -> None:
+        if not u:
+            return
+        if _is_private_host(u):
+            candidate_pairs.append((u, None))
+        else:
+            pref = _should_prefer_proxy(u, bool(info.get("use_proxy")))
+            p1 = _get_proxy_url(pref)
+            p2 = None if p1 else _get_proxy_url(True)
+            candidate_pairs.append((u, p1))
+            if p2 != p1:
+                candidate_pairs.append((u, p2))
+
+    _add_url_attempts(url)
+    if fb_url and fb_url != url:
+        _add_url_attempts(fb_url)
 
     if range_header:
         headers["Range"] = range_header
 
-    # 对 m3u8 先拉取文本并重写相对分片路径
+    _tm = httpx.Timeout(connect=6.0, read=18.0, write=10.0, pool=10.0)
+
+    # 对 m3u8 先拉取文本并重写相对分片路径（忽略 SSL 证书错误 + 多候选自动回退）
     if _is_hls_url(url):
         headers.pop("Range", None)
-        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True, proxy=proxy_url, trust_env=False) as cli:
-            resp = await cli.get(url, headers=headers)
-            if resp.status_code >= 400:
-                raise HTTPException(status_code=502, detail=f"上游播放列表返回 HTTP {resp.status_code}")
-            final_base = str(resp.url)
-            rewritten = _rewrite_m3u8(resp.text, final_base, info.get("headers") or {}, bool(info.get("use_proxy")))
-        return Response(
-            content=rewritten,
-            media_type="application/vnd.apple.mpegurl",
-            headers={"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"},
-        )
+        last_err = ""
+        for cu, px in candidate_pairs:
+            try:
+                async with httpx.AsyncClient(timeout=_tm, follow_redirects=True, verify=False, proxy=px, trust_env=False) as cli:
+                    resp = await cli.get(cu, headers=headers)
+                    if resp.status_code >= 400:
+                        last_err = f"HTTP {resp.status_code}"
+                        continue
+                    final_base = str(resp.url)
+                    rewritten = _rewrite_m3u8(resp.text, final_base, info.get("headers") or {}, px is not None)
+                return Response(
+                    content=rewritten,
+                    media_type="application/vnd.apple.mpegurl",
+                    headers={"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"},
+                )
+            except Exception as exc:
+                last_err = str(exc)
+        raise HTTPException(status_code=502, detail=f"上游播放列表加载失败: {last_err}")
 
-    # 非 m3u8：流式透传并保留 Range 状态码与头
-    client = httpx.AsyncClient(timeout=30.0, follow_redirects=True, proxy=proxy_url, trust_env=False)
-    try:
-        req = client.build_request("GET", url, headers=headers)
-        upstream = await client.send(req, stream=True)
-    except Exception as exc:
-        await client.aclose()
-        raise HTTPException(status_code=502, detail=f"视频流连接失败: {exc}") from exc
+    # 非 m3u8：流式透传并保留 Range 状态码与头（忽略 SSL 证书错误 + 多候选自动回退）
+    client = None
+    upstream = None
+    used_px = False
+    last_err = ""
+    for cu, px in candidate_pairs:
+        c = httpx.AsyncClient(timeout=_tm, follow_redirects=True, verify=False, proxy=px, trust_env=False)
+        try:
+            req = c.build_request("GET", cu, headers=headers)
+            up = await c.send(req, stream=True)
+            if up.status_code >= 400:
+                last_err = f"HTTP {up.status_code}"
+                await up.aclose()
+                await c.aclose()
+                continue
+            client = c
+            upstream = up
+            used_px = px is not None
+            break
+        except Exception as exc:
+            last_err = str(exc)
+            await c.aclose()
+    if client is None or upstream is None:
+        raise HTTPException(status_code=502, detail=f"视频流连接失败: {last_err}")
 
     # 若上游无后缀但实际返回 m3u8
     ctype = (upstream.headers.get("content-type") or "video/mp4").split(";", 1)[0].strip().lower()
@@ -332,7 +485,7 @@ async def proxy_stream(token: str, range_header: str | None = None) -> Response:
             body_bytes = await upstream.aread()
             final_base = str(upstream.url)
             text = body_bytes.decode("utf-8", errors="replace")
-            rewritten = _rewrite_m3u8(text, final_base, info.get("headers") or {}, bool(info.get("use_proxy")))
+            rewritten = _rewrite_m3u8(text, final_base, info.get("headers") or {}, used_px)
             return Response(
                 content=rewritten,
                 media_type="application/vnd.apple.mpegurl",

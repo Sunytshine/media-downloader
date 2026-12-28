@@ -95,6 +95,112 @@ class ProviderProxyRequest(BaseModel):
     use_proxy: bool
 
 
+import base64 as _b64
+import ipaddress as _ipaddr
+import time as _time
+from collections import OrderedDict as _OD
+from urllib.parse import urlparse as _urlparse
+import httpx as _httpx
+
+_HC_COVER_CACHE: _OD[str, tuple[float, str, bytes]] = _OD()
+_HC_COVER_TTL = 900.0
+_HC_COVER_MAX = 200
+_HC_COVER_MAX_BYTES = 3 * 1024 * 1024
+
+
+def _sniff_img_ctype(data: bytes, raw_ct: str) -> str:
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"RIFF") and len(data) >= 12 and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if raw_ct.startswith("image/"):
+        return raw_ct
+    return "image/jpeg"
+
+
+def _maybe_decode_base64_img(data: bytes, ctype: str) -> tuple[bytes, str]:
+    low = ctype.lower()
+    if "base64" not in low and not data.startswith(b"data:image/"):
+        return data, ctype
+    try:
+        txt = data.decode("utf-8", errors="ignore").strip()
+        if txt.startswith("data:image/") and "," in txt:
+            txt = txt.split(",", 1)[1].strip()
+        decoded = _b64.b64decode(txt, validate=False)
+        if len(decoded) > 100:
+            return decoded, _sniff_img_ctype(decoded, "image/jpeg")
+    except Exception:
+        pass
+    return data, ctype
+
+
+@router.get("/cover")
+async def proxy_hc_cover(
+    url: str = Query(..., min_length=8, max_length=2048),
+    pid: str = Query(""),
+) -> Response:
+    """Happy Capy 智能封面中转：支持 base64 解码、魔数修正、SSL 忽略、直连/代理自动回退。"""
+    u = url.strip()
+    parsed = _urlparse(u)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="无效的封面 URL")
+    host = parsed.hostname.lower()
+    # 防 SSRF：拦截除 192.168.x.x:8789 外的内网地址
+    try:
+        ip = _ipaddr.ip_address(host)
+        if (ip.is_private or ip.is_loopback or ip.is_link_local) and not (host == "192.168.x.x" and parsed.port == 8789):
+            raise HTTPException(status_code=400, detail="禁止访问内网地址")
+    except ValueError:
+        pass
+
+    now = _time.time()
+    hit = _HC_COVER_CACHE.get(u)
+    if hit and (now - hit[0]) < _HC_COVER_TTL:
+        _HC_COVER_CACHE.move_to_end(u)
+        return Response(content=hit[2], media_type=hit[1], headers={"Cache-Control": "public, max-age=3600"})
+
+    from app.core.config import load_global_settings
+    gs = load_global_settings(include_secrets=True)
+    proxy_url = str(gs.get("proxy_url") or "").strip() or None
+    use_proxy = get_provider_proxy(pid) if pid else False
+
+    attempts = [proxy_url, None] if (use_proxy and proxy_url) else ([None, proxy_url] if proxy_url else [None])
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        "Referer": f"{parsed.scheme}://{parsed.netloc}/",
+    }
+    last_err = ""
+    for px in attempts:
+        try:
+            async with _httpx.AsyncClient(timeout=12.0, follow_redirects=True, verify=False, proxy=px, trust_env=False) as cli:
+                r = await cli.get(u, headers=headers)
+                if r.status_code != 200:
+                    last_err = f"HTTP {r.status_code}"
+                    continue
+                raw_ct = (r.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+                raw_data = r.content
+                if len(raw_data) > _HC_COVER_MAX_BYTES:
+                    raise HTTPException(status_code=400, detail="封面过大")
+                dec_data, dec_ct = _maybe_decode_base64_img(raw_data, raw_ct)
+                final_ct = _sniff_img_ctype(dec_data, dec_ct)
+                if len(dec_data) > 64:
+                    _HC_COVER_CACHE[u] = (now, final_ct, dec_data)
+                    _HC_COVER_CACHE.move_to_end(u)
+                    while len(_HC_COVER_CACHE) > _HC_COVER_MAX:
+                        _HC_COVER_CACHE.popitem(last=False)
+                    return Response(content=dec_data, media_type=final_ct, headers={"Cache-Control": "public, max-age=3600"})
+                last_err = "empty_img"
+        except HTTPException:
+            raise
+        except Exception as exc:
+            last_err = str(exc)
+    raise HTTPException(status_code=502, detail=f"封面加载失败: {last_err}")
+
+
 @router.get("/providers")
 async def get_providers() -> dict[str, Any]:
     providers = load_providers()

@@ -97,7 +97,8 @@ function scheduleSyncUiPrefsToServer(extraPatch = null) {
         if (!el) continue;
         fields[id] = el.type === "checkbox" ? Boolean(el.checked) : String(el.value ?? "");
       }
-      const payload = { fields, ...(extraPatch || {}) };
+      const mergedFields = { ...fields, ...((extraPatch && extraPatch.fields) || {}) };
+      const payload = { ...(extraPatch || {}), fields: mergedFields };
       await fetch("/api/ui-prefs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -290,6 +291,9 @@ function hcRenderProviders() {
     if (hideBad && (p.health_status === "error" || p.health_status === "empty")) return false;
     return true;
   });
+  // 将无法连接 / 无数据的异常组件自动沉底（正常和未检测保持原有置顶与拖拽顺序）
+  const _badRank = (s) => (s === "error" ? 2 : s === "empty" ? 1 : 0);
+  list.sort((a, b) => _badRank(a.health_status) - _badRank(b.health_status));
   const okN = state.hc.providers.filter((p) => p.health_status === "ok").length;
   const badN = state.hc.providers.filter((p) => p.health_status === "error" || p.health_status === "empty").length;
   $("hcProviderCount").textContent = okN || badN ? `${list.length}/${state.hc.providers.length} (正常${okN} 异常${badN}) · 可拖拽排序` : `${list.length} 个组件 · 可拖拽排序`;
@@ -338,10 +342,17 @@ function hcRenderProviders() {
       $("hcSearchScope").querySelector('option[value="multi"]').textContent = `多选组件 (${state.hc.multi.size})`;
     };
     const st = p.health_status || "unknown";
+    const stTag = st === "error"
+      ? `<span class="tag-mini" style="background:rgba(239,68,68,.2);color:#f87171">异常</span>`
+      : st === "empty"
+      ? `<span class="tag-mini" style="background:rgba(245,158,11,.2);color:#fbbf24">无数据</span>`
+      : st === "ok"
+      ? `<span class="tag-mini" style="background:rgba(34,197,94,.16);color:#4ade80">正常</span>`
+      : "";
     const info = document.createElement("div");
     info.className = "p-info";
     info.title = st === "ok" ? `正常(${p.health_count})` : st === "error" ? `异常: ${p.health_error}` : st === "empty" ? "空列表" : "未检测";
-    info.innerHTML = `<div class="p-title"><span class="status-dot dot-${st}"></span>${esc(p.title)}${p.is_live ? '<span class="tag-mini tag-live">直播</span>' : ""}${p.use_proxy ? '<span class="tag-mini tag-proxy">代理</span>' : ""}</div>
+    info.innerHTML = `<div class="p-title"><span class="status-dot dot-${st}"></span>${esc(p.title)}${stTag}${p.is_live ? '<span class="tag-mini tag-live">直播</span>' : ""}${p.use_proxy ? '<span class="tag-mini tag-proxy">代理</span>' : ""}</div>
       <div class="p-sub">${esc(p.id)} · ${p.categories.length} 类</div>`;
 
     const isPinned = _hcPinned.has(p.id);
@@ -370,11 +381,58 @@ function hcRenderHeader() {
   $("hcProxyLabel").textContent = `使用代理 (${(state.settings.proxy_url || "未配置代理").replace(/^https?:\/\//, "")})`;
 }
 
+const HC_CAT_PAGES_KEY = "md_hc_cat_pages_v1";
+function _hcReadCatPages() {
+  try {
+    const d = JSON.parse(localStorage.getItem(HC_CAT_PAGES_KEY) || "{}");
+    return (d && typeof d === "object") ? d : {};
+  } catch { return {}; }
+}
+function _hcMergeCatPages(remoteObj) {
+  const merged = { ..._hcReadCatPages(), ...(remoteObj || {}) };
+  const entries = Object.entries(merged).slice(-300);
+  try { localStorage.setItem(HC_CAT_PAGES_KEY, JSON.stringify(Object.fromEntries(entries))); } catch {}
+}
+function _hcGetSavedPage(pid, catId) {
+  if (!pid || !catId) return 1;
+  const v = Number(_hcReadCatPages()[`${pid}|${catId}`] || 1);
+  return (isFinite(v) && v >= 1) ? Math.floor(v) : 1;
+}
+function _hcSavePage(pid, catId, pg) {
+  if (!pid || !catId) return;
+  const p = Math.max(1, Math.floor(Number(pg) || 1));
+  const map = _hcReadCatPages();
+  map[`${pid}|${catId}`] = p;
+  const entries = Object.entries(map).slice(-300);
+  const obj = Object.fromEntries(entries);
+  try { localStorage.setItem(HC_CAT_PAGES_KEY, JSON.stringify(obj)); } catch {}
+  scheduleSyncUiPrefsToServer({ fields: { hcCatPages: JSON.stringify(obj) } });
+}
+function _hcUpdatePagerUi(pg, pgCnt, itemLen = null) {
+  const p = Math.max(1, Number(pg) || 1);
+  const total = Math.max(1, Number(pgCnt) || 1);
+  if ($("hcPageInfo")) $("hcPageInfo").textContent = itemLen !== null ? `第 ${p} / ${total} 页（${itemLen} 条）` : `第 ${p} / ${total} 页`;
+  if ($("hcFirstPage")) $("hcFirstPage").disabled = p <= 1;
+  if ($("hcPrevPage")) $("hcPrevPage").disabled = p <= 1;
+  if ($("hcNextPage")) $("hcNextPage").disabled = p >= total;
+  if ($("hcLastPage")) $("hcLastPage").disabled = p >= total;
+  if ($("hcPageInput")) { $("hcPageInput").max = String(total); $("hcPageInput").value = String(p); }
+  const sel = $("hcPageSelect");
+  if (sel) {
+    const cap = Math.min(total, 200);
+    if (sel.options.length !== cap || sel.dataset.total !== String(total)) {
+      sel.innerHTML = Array.from({ length: cap }, (_, i) => `<option value="${i + 1}">第 ${i + 1} 页</option>`).join("");
+      sel.dataset.total = String(total);
+    }
+    if (p <= cap) sel.value = String(p);
+  }
+}
+
 function hcSelectProvider(pid) {
   state.hc.curPid = pid;
   state.hc.curCatId = "__home__";
   state.hc.curCatTitle = "推荐/最新";
-  state.hc.page = 1;
+  state.hc.page = _hcGetSavedPage(pid, "__home__");
   $("hcExitSearchBtn").classList.add("hidden");
   $("hcSearchProg").classList.add("hidden");
   $("hcRangeControls").classList.remove("hidden");
@@ -398,7 +456,7 @@ function hcRenderCats() {
     b.onclick = () => {
       state.hc.curCatId = c.id;
       state.hc.curCatTitle = c.title;
-      state.hc.page = 1;
+      state.hc.page = _hcGetSavedPage(state.hc.curPid, c.id);
       $("hcExitSearchBtn").classList.add("hidden");
       $("hcSearchProg").classList.add("hidden");
       $("hcRangeControls").classList.remove("hidden");
@@ -441,14 +499,11 @@ async function hcLoadBrowse(forceRefresh = false) {
     state.hc.page = snap.page;
     state.hc.pageCount = snap.pageCount;
     hcRenderItems();
-    $("hcPageInfo").textContent = `第 ${snap.page} / ${snap.pageCount} 页（${snap.items.length} 条）`;
-    $("hcPrevPage").disabled = snap.page <= 1;
-    $("hcNextPage").disabled = snap.page >= snap.pageCount;
+    _hcUpdatePagerUi(snap.page, snap.pageCount, snap.items.length);
   } else if (!forceRefresh) {
-    $("hcGrid").innerHTML = `<div class="muted">加载中...</div>`;
+    $("hcGrid").innerHTML = `<div class="muted" style="grid-column:1/-1">加载中...</div>`;
     $("hcPageInfo").textContent = "加载中...";
-    $("hcPrevPage").disabled = true;
-    $("hcNextPage").disabled = true;
+    for (const id of ["hcFirstPage", "hcPrevPage", "hcNextPage", "hcLastPage"]) if ($(id)) $(id).disabled = true;
   } else if (forceRefresh && $("hcForceRefreshBtn")) {
     $("hcForceRefreshBtn").disabled = true;
     $("hcForceRefreshBtn").textContent = "刷新中...";
@@ -496,9 +551,8 @@ async function hcLoadBrowse(forceRefresh = false) {
       _hcMemCache.set(ckey, { items, page: pg, pageCount: pgCnt, ts: Date.now() });
     }
     hcRenderItems();
-    $("hcPageInfo").textContent = `第 ${pg} / ${pgCnt} 页（${items.length} 条）`;
-    $("hcPrevPage").disabled = pg <= 1;
-    $("hcNextPage").disabled = pg >= pgCnt;
+    _hcUpdatePagerUi(pg, pgCnt, items.length);
+    _hcSavePage(pid, catId, pg);
     if (init._done) saveUiState();
   } catch (e) {
     clearTimeout(timer);
@@ -510,10 +564,9 @@ async function hcLoadBrowse(forceRefresh = false) {
     } else if (snap) {
       toast(`更新失败，已展示本地缓存：${msg}`, 4000);
     } else {
-      $("hcGrid").innerHTML = `<div class="task-err">加载失败：${esc(msg)} <button class="btn btn-sm btn-secondary" style="margin-left:8px" onclick="hcLoadBrowse(false)">重试</button></div>`;
+      $("hcGrid").innerHTML = `<div class="task-err" style="grid-column:1/-1;padding:10px 4px">加载失败：${esc(msg)} <button class="btn btn-sm btn-secondary" style="margin-left:8px" onclick="hcLoadBrowse(false)">重试</button></div>`;
       $("hcPageInfo").textContent = "加载失败";
-      $("hcPrevPage").disabled = true;
-      $("hcNextPage").disabled = true;
+      for (const id of ["hcFirstPage", "hcPrevPage", "hcNextPage", "hcLastPage"]) if ($(id)) $(id).disabled = true;
     }
   } finally {
     clearTimeout(timer);
@@ -537,7 +590,17 @@ function hcRenderItems() {
     wrap.className = "cover-wrap";
     if (it.poster_url) {
       const img = document.createElement("img");
-      img.loading = "lazy"; img.src = it.poster_url; img.onerror = () => (img.style.display = "none");
+      img.loading = "lazy";
+      img.referrerPolicy = "no-referrer";
+      img.src = it.poster_url;
+      img.onerror = () => {
+        if (!img.dataset.proxied) {
+          img.dataset.proxied = "1";
+          img.src = `${HC_API}/cover?pid=${encodeURIComponent(it.provider_id || "")}&url=${encodeURIComponent(it.poster_url)}`;
+        } else {
+          img.style.display = "none";
+        }
+      };
       wrap.appendChild(img);
     }
     const cb = document.createElement("input");
@@ -1522,7 +1585,7 @@ function bindEvents() {
       if ($("hcDailyRefreshHour") && cfg.daily_refresh_hour !== undefined) $("hcDailyRefreshHour").value = cfg.daily_refresh_hour;
       if (Array.isArray(cfg.pinned_providers)) {
         _hcPinned = new Set(cfg.pinned_providers.map(String));
-        hcRenderProviders();
+        if (state.hc.providers && state.hc.providers.length) hcRenderProviders();
       }
       _renderCacheStatus(cfg);
     }).catch(() => {});
@@ -1696,8 +1759,19 @@ function bindEvents() {
     toast(`已入队 ${r.enqueued} 条，跳过 ${r.skipped} 条`); refreshHealth();
   };
   $("hcEnqueueAll").onclick = () => hbOpenBatchModal();
-  $("hcPrevPage").onclick = () => { if (state.hc.page > 1) { state.hc.page--; hcLoadBrowse(); } };
-  $("hcNextPage").onclick = () => { if (state.hc.page < state.hc.pageCount) { state.hc.page++; hcLoadBrowse(); } };
+  const _hcGoPage = (targetPg) => {
+    const p = Math.max(1, Math.min(state.hc.pageCount || 1, Math.floor(Number(targetPg) || 1)));
+    if (p === state.hc.page) return;
+    state.hc.page = p;
+    hcLoadBrowse();
+  };
+  if ($("hcFirstPage")) $("hcFirstPage").onclick = () => _hcGoPage(1);
+  $("hcPrevPage").onclick = () => _hcGoPage(state.hc.page - 1);
+  $("hcNextPage").onclick = () => _hcGoPage(state.hc.page + 1);
+  if ($("hcLastPage")) $("hcLastPage").onclick = () => _hcGoPage(state.hc.pageCount);
+  if ($("hcPageSelect")) $("hcPageSelect").onchange = () => _hcGoPage($("hcPageSelect").value);
+  if ($("hcJumpPage")) $("hcJumpPage").onclick = () => _hcGoPage($("hcPageInput") && $("hcPageInput").value);
+  if ($("hcPageInput")) $("hcPageInput").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); _hcGoPage($("hcPageInput").value); } });
 
   // Gallery-DL
   $("gdlAddBtn").onclick = async () => {
@@ -2635,6 +2709,12 @@ async function init() {
           if (pp && typeof pp === "object") _playerApplyPrefs(pp, false);
         } catch {}
       }
+      if (srvFields.hcCatPages) {
+        try {
+          const mp = JSON.parse(String(srvFields.hcCatPages));
+          if (mp && typeof mp === "object") _hcMergeCatPages(mp);
+        } catch {}
+      }
     }).catch(() => { _uiPrefsLoaded = true; }),
     api(`${HC_API}/providers`).then((p) => {
       state.hc.providers = p.providers || [];
@@ -3461,10 +3541,14 @@ function _hcpRenderEpisodes() {
   const slice = eps.slice(start, start + sz);
   grid.innerHTML = slice.map((ep, off) => {
     const idx = start + off;
-    const lbl = ep.episode_number ? `${ep.episode_number}集` : (ep.title || `${idx + 1}`);
+    const isRec = Boolean(ep.is_rec);
+    const lbl = isRec
+      ? `推·${ep.short_label || ep.title || `推荐${idx}`}`
+      : (ep.short_label || (ep.episode_number ? `${ep.episode_number}集` : (ep.title || `${idx + 1}`)));
     const locCls = ep.is_local ? "is-local" : "";
-    const tip = `${ep.title || lbl}${ep.is_local ? "（本地已下载·秒开）" : ""}`;
-    return `<button type="button" class="hcp-ep-btn ${idx === hcpState.curEpIdx ? "active" : ""} ${locCls}" data-hcp-ep="${idx}" title="${esc(tip)}">${esc(lbl)}</button>`;
+    const recCls = isRec ? "is-rec" : "";
+    const tip = `${isRec ? "【相关推荐】" : ""}${ep.title || lbl}${ep.is_local ? "（本地已下载·秒开）" : ""}`;
+    return `<button type="button" class="hcp-ep-btn ${idx === hcpState.curEpIdx ? "active" : ""} ${locCls} ${recCls}" data-hcp-ep="${idx}" title="${esc(tip)}">${esc(lbl)}</button>`;
   }).join("");
   grid.querySelectorAll("[data-hcp-ep]").forEach((btn) => {
     btn.onclick = () => _hcpPlayEpisode(Number(btn.dataset.hcpEp));
@@ -3537,8 +3621,9 @@ async function _hcpPlayEpisode(idx0, resumeSec = 0) {
   if (rBtn) rBtn.classList.toggle("hidden", !(resumeSec > 2));
   const locHint = ep.is_local ? " · 本地秒开" : "";
   const resumeHint = resumeSec > 2 ? ` · 续播 ${_hcpFmtSec(resumeSec)}` : "";
-  $("hcpSub").textContent = `${item.provider_title || ""} · 第 ${ep.episode_number || epNum1} / ${eps.length} 集${locHint}${resumeHint}`;
-  _hcpSetOverlay(`正在${ep.is_local ? "加载本地" : "解析"}第 ${ep.episode_number || epNum1} 集...`);
+  const epDesc = ep.is_rec ? `推荐: ${ep.short_label || ep.title}` : (ep.short_label || `第 ${ep.episode_number || epNum1} / ${eps.length} 集`);
+  $("hcpSub").textContent = `${item.provider_title || ""} · ${epDesc}${locHint}${resumeHint}`;
+  _hcpSetOverlay(`正在${ep.is_local ? "加载本地" : "解析"} ${ep.is_rec ? (ep.short_label || "推荐视频") : `第 ${ep.episode_number || epNum1} 集`}...`);
   const mySeq = ++hcpState.reqSeq;
 
   try {
@@ -3607,9 +3692,10 @@ async function _hcpSwitchSeason(sIdx, autoPlay = true, tryResume = false) {
 
 function _hcpHandleEnded() {
   if (!$("hcpAutoNext") || !$("hcpAutoNext").checked) return;
-  if (hcpState.curEpIdx + 1 < hcpState.episodes.length) {
+  const nextEp = hcpState.episodes[hcpState.curEpIdx + 1];
+  if (nextEp && !nextEp.is_rec) {
     _hcpPlayEpisode(hcpState.curEpIdx + 1);
-  } else if (hcpState.curSeasonIdx + 1 < hcpState.seasons.length) {
+  } else if (!nextEp && hcpState.curSeasonIdx + 1 < hcpState.seasons.length) {
     toast("本季已播完，自动切换下一季");
     _hcpSwitchSeason(hcpState.curSeasonIdx + 1, true);
   }

@@ -475,6 +475,36 @@ def build_backup_bytes(widgets_url: str, base_backup_path: Path | None = None) -
         })
         next_page_order += 1
 
+    # 按健康状态排序：正常/未检测在前（保留原顺序），无数据(empty)靠后，异常(error)放最后；非 Happy Capy 内置页签保持在最前
+    health_map: dict[str, str] = {}
+    from .db import load_providers
+    for pr in load_providers():
+        pid = str(pr.get("id") or "")
+        st = str(pr.get("health_status") or "unknown")
+        if pid:
+            health_map[pid] = st
+
+    def _norm_pid(cid: str) -> str:
+        s = str(cid or "")
+        return s.removeprefix("capy.backend.")
+
+    def _status_rank(status: str) -> int:
+        if status == "error":
+            return 3
+        if status == "empty":
+            return 2
+        return 1
+
+    def _page_rank(pg: dict[str, Any]) -> int:
+        raw_cids = {str(s.get("componentId") or "") for s in (pg.get("sections") or []) if s.get("componentId")}
+        if not raw_cids or all(c.startswith("plugin_builtin_") for c in raw_cids):
+            return 0  # 内置推荐页/媒体库页保持在最前
+        mapped = [_status_rank(health_map.get(_norm_pid(c), "unknown")) for c in raw_cids if not c.startswith("plugin_builtin_")]
+        return max(mapped) if mapped else 1
+
+    new_pages.sort(key=_page_rank)
+    comps.sort(key=lambda c: 0 if str(c.get("id") or "").startswith("plugin_builtin_") else _status_rank(health_map.get(_norm_pid(str(c.get("id") or "")), "unknown")))
+
     for i, p in enumerate(new_pages):
         p["sortOrder"] = i
 

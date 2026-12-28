@@ -35,7 +35,7 @@ def _connect() -> sqlite3.Connection:
     MD_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA busy_timeout=5000")
     return conn
 
@@ -44,6 +44,7 @@ def init_db() -> None:
     with _LOCK:
         conn = _connect()
         try:
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS generic_tasks (
@@ -290,7 +291,7 @@ class GenericDownloadManager:
             kwargs["proxy"] = proxy_url
         tmp = target.with_suffix(".part")
         downloaded = 0
-        last = 0
+        last_flush_ts = 0.0
         async with httpx.AsyncClient(**kwargs) as client:
             async with client.stream("GET", url, headers=headers) as resp:
                 resp.raise_for_status()
@@ -302,12 +303,19 @@ class GenericDownloadManager:
                             return
                         fh.write(chunk)
                         downloaded += len(chunk)
-                        if downloaded - last >= 1024 * 1024:
+                        now_ts = time.monotonic()
+                        if now_ts - last_flush_ts >= 1.0:
                             pct = round(downloaded * 100.0 / total, 1) if total > 0 else 0
-                            update_task(tid, progress=min(99.0, pct), file_size=downloaded, speed=f"{downloaded / 1048576:.1f} MB")
-                            last = downloaded
+                            await asyncio.to_thread(
+                                update_task,
+                                tid,
+                                progress=min(99.0, pct),
+                                file_size=downloaded,
+                                speed=f"{downloaded / 1048576:.1f} MB",
+                            )
+                            last_flush_ts = now_ts
         tmp.replace(target)
-        update_task(tid, file_path=str(target), file_size=downloaded)
+        await asyncio.to_thread(update_task, tid, file_path=str(target), file_size=downloaded)
 
     async def _run_m3u8(self, tid: int, url: str, referer: str, proxy_url: str, out_dir: Path, base_name: str) -> None:
         if shutil.which("N_m3u8DL-RE"):
@@ -341,7 +349,7 @@ class GenericDownloadManager:
         if referer:
             cmd.extend(["-headers", f"Referer: {referer}\r\n"])
         cmd.extend(["-i", url, "-c", "copy", "-bsf:a", "aac_adtstoasc", str(target)])
-        rc = await self._stream_proc(tid, cmd)
+        rc, _ = await self._stream_proc(tid, cmd)
         if rc != 0:
             raise RuntimeError(f"m3u8 下载失败 (退出码 {rc})")
         if target.exists():
@@ -410,6 +418,8 @@ class GenericDownloadManager:
         self._procs[tid] = proc
         lines: list[str] = []
         extra_meta: list[str] = []
+        last_flush_ts = 0.0
+        last_fields: dict[str, Any] = {}
         assert proc.stdout is not None
         while True:
             raw = await proc.stdout.readline()
@@ -436,5 +446,11 @@ class GenericDownloadManager:
             ms = _SPEED_RE.search(line)
             if ms:
                 fields["speed"] = ms.group(1)
-            update_task(tid, **fields)
+            last_fields.update(fields)
+            now_ts = time.monotonic()
+            if now_ts - last_flush_ts >= 1.0 or fields.get("progress", 0.0) >= 99.0:
+                await asyncio.to_thread(update_task, tid, **last_fields)
+                last_flush_ts = now_ts
+        if last_fields:
+            await asyncio.to_thread(update_task, tid, **last_fields)
         return await proc.wait(), "\n".join([*lines, *extra_meta])

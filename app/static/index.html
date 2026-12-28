@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0e1219" />
   <title>MediaDownloader · 媒体下载中心</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=20261225" />
-  <link rel="stylesheet" href="/static/style.css?v=1.33" />
+  <link rel="stylesheet" href="/static/style.css?v=1.42" />
 </head>
 <body>
   <header class="topbar">
@@ -113,10 +113,15 @@
 
       <div id="hcGrid" class="items-grid"></div>
 
-      <div id="hcPager" class="pager-bar">
+      <div id="hcPager" class="pager-bar" style="flex-wrap:wrap;gap:6px">
+        <button id="hcFirstPage" class="btn btn-ghost btn-sm">首页</button>
         <button id="hcPrevPage" class="btn btn-ghost btn-sm">上一页</button>
         <span id="hcPageInfo">第 1 / 1 页</span>
+        <select id="hcPageSelect" title="直接选择页码" style="padding:3px 6px;font-size:12px;max-width:96px"></select>
+        <input id="hcPageInput" type="number" min="1" value="1" title="输入页码后回车跳转" style="width:60px;padding:3px 6px;font-size:12px" />
+        <button id="hcJumpPage" class="btn btn-ghost btn-sm">跳转</button>
         <button id="hcNextPage" class="btn btn-ghost btn-sm">下一页</button>
+        <button id="hcLastPage" class="btn btn-ghost btn-sm">末页</button>
       </div>
     </div>
   </section>
@@ -1328,6 +1333,6 @@
 
   <div id="toast" class="toast hidden"></div>
   <script src="/static/hls.min.js?v=1.5.18"></script>
-  <script src="/static/app.js?v=1.37"></script>
+  <script src="/static/app.js?v=1.48"></script>
 </body>
 </html>

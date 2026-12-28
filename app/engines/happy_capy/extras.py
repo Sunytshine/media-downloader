@@ -82,7 +82,9 @@ _CARD_LINK_RE = re.compile(
     r'<a\b[^>]*href=["\']([^"\']*?/(?:video|detail)/(\d+)/?[^"\']*)["\'][^>]*>([\s\S]*?)</a>',
     re.IGNORECASE,
 )
-_IMG_RE = re.compile(r'(?:data-original|data-src|src)=["\']([^"\']+\.(?:jpg|jpeg|png|webp)[^"\']*)["\']', re.IGNORECASE)
+_IMG_LAZY_RE = re.compile(r'(?:data-original|data-src|data-lazy-src)=["\']([^"\']+\.(?:jpg|jpeg|png|webp)[^"\']*)["\']', re.IGNORECASE)
+_IMG_SRC_RE = re.compile(r'\bsrc=["\']([^"\']+\.(?:jpg|jpeg|png|webp)[^"\']*)["\']', re.IGNORECASE)
+_IMG_PLACEHOLDER_KEYS = ("cover-placeholder", "placeholder.", "logo-huangguo", "default-cover", "loading.gif")
 _TITLE_ATTR_RE = re.compile(r'(?:title|alt)=["\']([^"\']{2,160})["\']', re.IGNORECASE)
 _TAG_RE = re.compile(r"<[^>]+>")
 
@@ -273,14 +275,21 @@ def _parse_huangguo_cards(
         _, vid, inner = m.group(1), m.group(2), m.group(3)
         full_tag = m.group(0)
 
-        # 提取封面
+        # 提取封面（严格优先懒加载 data-original/data-src，并跳过占位图）
         cover = ""
-        im = _IMG_RE.search(inner)
-        if im:
-            raw_cover = html_lib.unescape(im.group(1)).strip()
-            if raw_cover and not raw_cover.startswith("data:"):
+        for _rx in (_IMG_LAZY_RE, _IMG_SRC_RE):
+            for _m in _rx.finditer(inner):
+                raw_cover = html_lib.unescape(_m.group(1)).strip()
+                if not raw_cover or raw_cover.startswith("data:"):
+                    continue
+                low_c = raw_cover.lower()
+                if any(bad in low_c for bad in _IMG_PLACEHOLDER_KEYS):
+                    continue
                 abs_cover = urljoin(origin + "/", raw_cover)
                 cover = f"{base_url}/api/v1/huangguo/cover?url={quote(abs_cover, safe='')}"
+                break
+            if cover:
+                break
 
         # 提取标题
         title = ""
@@ -372,7 +381,20 @@ async def huangguo_browse(
     proxy_url: str | None = None,
 ) -> dict[str, Any]:
     path = _build_huangguo_path(category_id, page)
-    origin, raw_html = await _fetch_huangguo_html(base_url, path, proxy_url=proxy_url)
+    try:
+        origin, raw_html = await _fetch_huangguo_html(base_url, path, proxy_url=proxy_url)
+    except RuntimeError as exc:
+        if page > 1 and ("HTTP 404" in str(exc) or "HTTP 410" in str(exc)):
+            return {
+                "provider_id": HUANGGUO_ID,
+                "category_id": category_id,
+                "category_title": category_title or "推荐/最新",
+                "items": [],
+                "page": max(1, page - 1),
+                "page_count": max(1, page - 1),
+                "total": 0,
+            }
+        raise
     cat_label = category_title or "推荐/最新"
     items = _parse_huangguo_cards(base_url, origin, raw_html, cat_label)
     # 估算是否还有下一页

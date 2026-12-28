@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -592,7 +593,7 @@ class DownloadManager:
                 resp.raise_for_status()
                 total = int(resp.headers.get("content-length") or 0)
                 downloaded = 0
-                last_report = 0
+                last_flush_ts = 0.0
                 with tmp.open("wb") as fh:
                     async for chunk in resp.aiter_bytes(chunk_size=262144):
                         if tid in self._canceled:
@@ -600,15 +601,26 @@ class DownloadManager:
                             return
                         fh.write(chunk)
                         downloaded += len(chunk)
-                        if downloaded - last_report >= 1024 * 1024:
+                        now_ts = time.monotonic()
+                        if now_ts - last_flush_ts >= 1.0:
                             pct = round(downloaded * 100.0 / total, 1) if total > 0 else 0
-                            update_task(
+                            await asyncio.to_thread(
+                                update_task,
                                 tid,
                                 progress=min(99.0, pct),
                                 file_size=downloaded,
                                 speed=f"{downloaded / (1024*1024):.1f} MB",
                             )
-                            last_report = downloaded
+                            last_flush_ts = now_ts
+                if downloaded > 0:
+                    pct = round(downloaded * 100.0 / total, 1) if total > 0 else 0
+                    await asyncio.to_thread(
+                        update_task,
+                        tid,
+                        progress=min(99.0, pct),
+                        file_size=downloaded,
+                        speed=f"{downloaded / (1024*1024):.1f} MB",
+                    )
         tmp.replace(target)
 
     async def _download_with_n_m3u8dl(
@@ -658,6 +670,8 @@ class DownloadManager:
         )
         self._procs[tid] = proc
         lines: list[str] = []
+        last_flush = 0.0
+        last_fields: dict[str, Any] = {}
         assert proc.stdout is not None
         while True:
             raw = await proc.stdout.readline()
@@ -681,8 +695,16 @@ class DownloadManager:
             ms = _SPEED_RE.search(line)
             if ms:
                 fields["speed"] = ms.group(1)
-            update_task(tid, **fields)
+            last_fields.update(fields)
+            now = time.monotonic()
+            if now - last_flush >= 1.0 or fields.get("progress", 0) >= 99.0:
+                last_flush = now
+                snap = dict(last_fields)
+                last_fields.clear()
+                await asyncio.to_thread(update_task, tid, **snap)
 
+        if last_fields:
+            await asyncio.to_thread(update_task, tid, **last_fields)
         rc = await proc.wait()
         shutil.rmtree(tmp_dir, ignore_errors=True)
         return rc == 0
@@ -710,6 +732,7 @@ class DownloadManager:
         )
         self._procs[tid] = proc
         lines: list[str] = []
+        last_flush = 0.0
         assert proc.stdout is not None
         while True:
             raw = await proc.stdout.readline()
@@ -720,7 +743,12 @@ class DownloadManager:
                 lines.append(line)
                 if len(lines) > 8:
                     lines.pop(0)
-                update_task(tid, log_tail="\n".join(lines[-5:]))
+                now = time.monotonic()
+                if now - last_flush >= 1.0:
+                    last_flush = now
+                    await asyncio.to_thread(update_task, tid, log_tail="\n".join(lines[-5:]))
+        if lines:
+            await asyncio.to_thread(update_task, tid, log_tail="\n".join(lines[-5:]))
         rc = await proc.wait()
         if rc != 0:
             raise RuntimeError(f"ffmpeg 退出码 {rc}: {' | '.join(lines[-3:])}")

@@ -81,14 +81,38 @@ def _load_locked() -> None:
             _STORE = {}
 
 
-def _save_store_locked() -> None:
+_SAVE_DIRTY = False
+_SAVE_TIMER_RUNNING = False
+
+
+def _flush_store_bg() -> None:
+    global _SAVE_DIRTY, _SAVE_TIMER_RUNNING
+    time.sleep(2.0)
+    with _LOCK:
+        if not _SAVE_DIRTY:
+            _SAVE_TIMER_RUNNING = False
+            return
+        _SAVE_DIRTY = False
+        _SAVE_TIMER_RUNNING = False
+        try:
+            payload = json.dumps(_STORE, ensure_ascii=False, separators=(",", ":"))
+        except Exception:
+            return
     try:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         tmp = CACHE_FILE.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(_STORE, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        tmp.write_text(payload, encoding="utf-8")
         tmp.replace(CACHE_FILE)
     except Exception:
         pass
+
+
+def _save_store_locked() -> None:
+    global _SAVE_DIRTY, _SAVE_TIMER_RUNNING
+    _SAVE_DIRTY = True
+    if not _SAVE_TIMER_RUNNING:
+        _SAVE_TIMER_RUNNING = True
+        threading.Thread(target=_flush_store_bg, daemon=True, name="hc-cache-flush").start()
 
 
 def get_cache_config() -> dict[str, Any]:

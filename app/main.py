@@ -1,6 +1,7 @@
 """Media Downloader 统一入口：插件化多引擎下载中心。"""
 from __future__ import annotations
 
+import asyncio
 import inspect
 import re
 import shutil
@@ -170,10 +171,10 @@ async def index() -> HTMLResponse:
 
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
-    disk = shutil.disk_usage(str(DOWNLOAD_ROOT)) if DOWNLOAD_ROOT.exists() else None
+    disk = await asyncio.to_thread(shutil.disk_usage, str(DOWNLOAD_ROOT)) if DOWNLOAD_ROOT.exists() else None
     summaries = [e.get_summary() for e in list_engines() if e.get_summary]
     total_active = sum(int(s.get("active") or 0) for s in summaries)
-    below_redline, _, redline_gb = is_disk_below_redline(DOWNLOAD_ROOT)
+    below_redline, _, redline_gb = await asyncio.to_thread(is_disk_below_redline, DOWNLOAD_ROOT)
     return {
         "ok": True,
         "version": APP_VERSION,

@@ -563,6 +563,12 @@ input:focus, select:focus, textarea:focus {
   content: ""; position: absolute; top: 3px; right: 3px; width: 6px; height: 6px;
   border-radius: 50%; background: #22c55e;
 }
+.hcp-ep-btn.is-rec {
+  grid-column: span 2; text-align: left; padding: 7px 9px;
+  background: rgba(139,92,246,.12); border-color: rgba(139,92,246,.32); color: #ddd6fe;
+}
+.hcp-ep-btn.is-rec:hover { border-color: rgba(167,139,250,.75); background: rgba(139,92,246,.22); }
+.hcp-ep-btn.is-rec.active { background: #7c3aed; border-color: #7c3aed; color: #fff; }
 @media (max-width: 680px) {
   .hcp-card { width: 100vw; max-height: 100vh; border-radius: 0; padding: 10px; gap: 8px; }
   .hcp-video-wrap { border-radius: 8px; max-height: 44vh; }
