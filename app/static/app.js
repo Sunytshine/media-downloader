@@ -582,6 +582,13 @@ function hcRenderItems() {
   const g = $("hcGrid");
   if (!state.hc.items.length) { g.innerHTML = `<div class="muted">暂无数据</div>`; return; }
   g.innerHTML = "";
+  const _normBase = (s) => String(s || "").replace(/[\s·\-_:：（）\(\)\[\]【】,，。!！?？]+/g, "").toLowerCase();
+  const seriesCounts = new Map();
+  for (const x of state.hc.items) {
+    const bt = (x.season_info && x.season_info.base_title) || x.title || "";
+    const key = `${x.provider_id || ""}::${_normBase(bt)}`;
+    if (key.length > 3) seriesCounts.set(key, (seriesCounts.get(key) || 0) + 1);
+  }
   for (const it of state.hc.items) {
     const k = hcKey(it);
     const card = document.createElement("div");
@@ -659,10 +666,14 @@ function hcRenderItems() {
         hcEnqueue([it], false);
       }
     };
+    const _bt = (it.season_info && it.season_info.base_title) || it.title || "";
+    const _dupKey = `${it.provider_id || ""}::${_normBase(_bt)}`;
     const isMultiSeason = Boolean(
       (it.season_info && it.season_info.is_multi_season) ||
+      (seriesCounts.get(_dupKey) || 0) >= 2 ||
       /第\s*[零〇一二两三四五六七八九十百\d]+\s*[季部]|Season\s*\d+|\bS\d{1,2}\b/i.test(String(it.title || "")) ||
-      (/[\u4e00-\u9fa5a-zA-Z）\)\]】]\s*([2-9]|[12]\d|30)\s*$/.test(String(it.title || "")) && !/(?:19|20)\d{2}\s*$/.test(String(it.title || "")))
+      /^[\u4e00-\u9fa5a-zA-Z]{2,}?\s*([1-9]|[12]\d|30)\s*[:：\-—·]\s*.+$/.test(String(it.title || "")) ||
+      (/[\u4e00-\u9fa5a-zA-Z）\)\]】]\s*([1-9]|[12]\d|30)\s*$/.test(String(it.title || "")) && !/(?:19|20)\d{2}\s*$/.test(String(it.title || "")))
     );
     if (isMultiSeason) {
       const sBtn = document.createElement("button");
