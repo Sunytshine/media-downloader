@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0e1219" />
   <title>MediaDownloader · 媒体下载中心</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=20261225" />
-  <link rel="stylesheet" href="/static/style.css?v=1.22" />
+  <link rel="stylesheet" href="/static/style.css?v=1.26" />
 </head>
 <body>
   <header class="topbar">
@@ -49,6 +49,7 @@
         <input id="hcProviderFilter" type="text" placeholder="筛选组件名称..." />
         <div class="row-between">
           <button id="hcHealthBtn" class="btn btn-secondary btn-sm">检测状态</button>
+          <button id="hcExportBackupBtn" class="btn btn-ghost btn-sm" title="拉取当前 widgets.json 生成 CapyPlayer 全量加密备份并下载">导出Capy备份</button>
           <label class="check-label"><input type="checkbox" id="hcHideBad" /> 隐藏异常</label>
         </div>
         <div class="row-between muted">
@@ -247,8 +248,10 @@
           <option value="all">全部来源</option>
           <option value="itunes">播客 RSS (Apple)</option>
           <option value="bilibili">B站有声</option>
+          <option value="youtube">YouTube 有声</option>
+          <option value="archive">Archive 公版有声书</option>
         </select>
-        <input id="podSearchKw" type="text" placeholder="搜索播客节目名、主播或 B站有声合集..." style="flex:1;min-width:160px" />
+        <input id="podSearchKw" type="text" placeholder="搜索播客、B站/YT有声或 Archive 有声书..." style="flex:1;min-width:160px" />
         <button id="podSearchBtn" class="btn btn-primary">搜索</button>
         <button id="podSearchClearBtn" class="btn btn-ghost btn-sm">清空</button>
       </div>
@@ -1163,7 +1166,36 @@
     </div>
   </div>
 
+  <div id="hcPlayerModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card hcp-card">
+      <div class="row-between hcp-head">
+        <div style="min-width:0;flex:1">
+          <div id="hcpTitle" class="hcp-title">在线播放</div>
+          <div id="hcpSub" class="muted" style="font-size:12px">正在加载选集...</div>
+        </div>
+        <button id="hcpCloseBtn" class="btn btn-ghost btn-sm">关闭</button>
+      </div>
+      <div class="hcp-video-wrap">
+        <video id="hcpVideo" controls playsinline preload="metadata"></video>
+        <div id="hcpOverlay" class="hcp-overlay hidden"></div>
+      </div>
+      <div class="row-between hcp-controls">
+        <div class="row-gap" style="flex-wrap:wrap">
+          <label class="check-label" style="font-size:12px"><input type="checkbox" id="hcpAutoNext" checked /> 自动连播</label>
+          <button id="hcpPrevBtn" class="btn btn-ghost btn-sm">上一集</button>
+          <button id="hcpNextBtn" class="btn btn-ghost btn-sm">下一集</button>
+          <button id="hcpRestartBtn" class="btn btn-ghost btn-sm hidden" title="从头播放本集">重头播</button>
+        </div>
+        <button id="hcpDlBtn" class="btn btn-secondary btn-sm">下载当前季</button>
+      </div>
+      <div id="hcpSeasonsBar" class="hcp-chip-bar hidden"></div>
+      <div id="hcpRangesBar" class="hcp-chip-bar hidden"></div>
+      <div id="hcpEpGrid" class="hcp-ep-grid"></div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=1.22"></script>
+  <script src="/static/hls.min.js?v=1.5.18"></script>
+  <script src="/static/app.js?v=1.26"></script>
 </body>
 </html>

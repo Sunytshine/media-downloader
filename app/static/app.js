@@ -558,9 +558,15 @@ function hcRenderItems() {
     }
     const remarkTxt = it.remark || (it.latest_ep_count > 0 ? `全${it.latest_ep_count}集` : "");
     if (remarkTxt) wrap.insertAdjacentHTML("beforeend", `<span class="pill-remark" title="${esc(remarkTxt)}">${esc(remarkTxt)}</span>`);
+    wrap.title = "点击选集在线观看";
+    wrap.addEventListener("click", (e) => {
+      if (e.target === cb || e.target.closest(".item-check")) return;
+      hcOpenPlayerModal(it);
+    });
     const body = document.createElement("div");
     body.className = "item-body";
-    body.innerHTML = `<div class="item-title" title="${esc(it.title)}">${esc(it.title)}</div>`;
+    body.innerHTML = `<div class="item-title" title="${esc(it.title)} — 点击在线观看">${esc(it.title)}</div>`;
+    body.querySelector(".item-title").addEventListener("click", () => hcOpenPlayerModal(it));
     const meta = document.createElement("div");
     meta.className = "item-meta";
     meta.innerHTML = `<span class="item-src">${esc(it.provider_title)}</span>`;
@@ -1313,6 +1319,22 @@ function bindEvents() {
     } catch (e) { toast(`同步失败: ${e.message}`, 4000); }
     finally { $("hcSyncBtn").disabled = false; }
   };
+  if ($("hcExportBackupBtn")) {
+    $("hcExportBackupBtn").onclick = () => {
+      const btn = $("hcExportBackupBtn");
+      const wu = ($("hcWidgetsUrl") && $("hcWidgetsUrl").value.trim()) || "";
+      const qs = wu ? `?widgets_url=${encodeURIComponent(wu)}` : "";
+      btn.disabled = true;
+      toast("正在生成 CapyPlayer 全量加密备份，生成后将自动下载...", 5000);
+      const a = document.createElement("a");
+      a.href = `${HC_API}/capyplayer/backup/export${qs}`;
+      a.download = "";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => { btn.disabled = false; }, 4000);
+    };
+  }
   $("hcProviderFilter").oninput = hcRenderProviders;
   $("hcHideBad").onchange = hcRenderProviders;
   $("hcClearMulti").onclick = () => { state.hc.multi.clear(); $("hcSearchScope").querySelector('option[value="multi"]').textContent = "多选组件 (0)"; hcRenderProviders(); };
@@ -1754,30 +1776,37 @@ function bindEvents() {
     panel.classList.remove("hidden");
     status.textContent = "搜索中...";
     errEl.classList.add("hidden");
-    grid.innerHTML = `<div class="muted">正在搜索播客 / B站有声...</div>`;
+    grid.innerHTML = `<div class="muted">正在搜索多源有声内容...</div>`;
     $("podSearchBtn").disabled = true;
     try {
       const r = await api(`${POD_API}/search?` + new URLSearchParams({ q: kw, source: src, limit: "12" }).toString());
       const items = Array.isArray(r.items) ? r.items : [];
+      const srcName = { itunes: "播客RSS", bilibili: "B站", youtube: "YouTube", archive: "Archive" };
       const errs = Object.entries(r.errors || {}).filter(([, v]) => v);
       if (errs.length) {
         errEl.classList.remove("hidden");
-        errEl.textContent = errs.map(([k, v]) => `${k === "itunes" ? "播客RSS" : "B站"}: ${v}`).join(" ｜ ");
+        errEl.textContent = errs.map(([k, v]) => `${srcName[k] || k}: ${v}`).join(" ｜ ");
       }
       status.textContent = `关键词「${kw}」共 ${items.length} 条`;
       if (!items.length) { grid.innerHTML = `<div class="muted">未找到相关节目</div>`; return; }
+      const badgeStyle = {
+        bilibili: ["bili", "", "B站"],
+        youtube: ["yt", "", "YT"],
+        itunes: ["yt", "background:rgba(139,92,246,.92)", "RSS"],
+        archive: ["yt", "background:rgba(16,185,129,.92)", "Archive"],
+      };
       grid.innerHTML = items.map((it, idx) => {
-        const isBi = it.source === "bilibili";
+        const [bCls, bSty, bTxt] = badgeStyle[it.source] || ["yt", "background:rgba(139,92,246,.92)", "RSS"];
         const meta = [it.author, it.meta_extra].filter(Boolean).join(" · ");
         const cover = it.cover ? `<img class="vs-thumb" src="${esc(it.cover)}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.display='none'" />` : "";
         return `<div class="vs-card">
           <a class="vs-thumb-wrap" href="${esc(it.url)}" target="_blank" rel="noopener">
             ${cover}
-            <span class="vs-badge-plat ${isBi ? "bili" : "yt"}" style="${isBi ? "" : "background:rgba(139,92,246,.92)"}">${isBi ? "B站" : "RSS"}</span>
+            <span class="vs-badge-plat ${bCls}" style="${bSty}">${bTxt}</span>
           </a>
           <div class="vs-card-body">
             <a class="vs-card-title" href="${esc(it.url)}" target="_blank" rel="noopener" title="${esc(it.title)}">${esc(it.title)}</a>
-            <div class="vs-card-meta" title="${esc(meta)}">${esc(meta || (isBi ? "B站音频" : "播客 RSS"))}</div>
+            <div class="vs-card-meta" title="${esc(meta)}">${esc(meta || bTxt)}</div>
             <div class="vs-card-actions">
               <button type="button" class="btn ${it.is_subscribed ? "btn-ghost" : "btn-primary"} btn-sm" data-pod-act="sub" data-idx="${idx}" ${it.is_subscribed ? "disabled" : ""}>${it.is_subscribed ? "已订阅" : "订阅"}</button>
               <button type="button" class="btn btn-secondary btn-sm" data-pod-act="dl" data-idx="${idx}">转换</button>
@@ -2235,6 +2264,14 @@ async function init() {
           if (Array.isArray(parsedHist)) {
             vsSearchState.history = parsedHist.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 12);
             vsRenderSearchHistory();
+          }
+        } catch {}
+      }
+      if (srvFields.hcWatchHistory) {
+        try {
+          const parsedWh = JSON.parse(String(srvFields.hcWatchHistory));
+          if (parsedWh && typeof parsedWh === "object") {
+            hcpMergeWatchHistory(parsedWh);
           }
         } catch {}
       }
@@ -2782,6 +2819,373 @@ async function hsLoadSeasons(customKw = "") {
   } catch (err) {
     if (box) box.innerHTML = `<div class="task-err" style="padding:12px;">检索失败：${esc(err.message)}</div>`;
   }
+}
+
+/* ---------- Happy Capy 在线选集与多季连播播放器 ---------- */
+const hcpState = {
+  item: null,
+  seasons: [],
+  curSeasonIdx: 0,
+  episodes: [],
+  curEpIdx: 0, // 0-based in episodes
+  rangeIdx: 0,
+  rangeSize: 50,
+  hls: null,
+  prefetch: {}, // key: `${pid}|${iid}|${epNum}` -> resolve_play_url resp
+  reqSeq: 0,
+  pendingSeek: 0,
+  saveTimer: null,
+};
+const HCP_WATCH_KEY = "md_hc_watch_hist_v1";
+
+function _hcpReadWatchHistory() {
+  try {
+    const obj = JSON.parse(localStorage.getItem(HCP_WATCH_KEY) || "{}");
+    return (obj && typeof obj === "object") ? obj : {};
+  } catch { return {}; }
+}
+
+function hcpMergeWatchHistory(remoteObj) {
+  const local = _hcpReadWatchHistory();
+  const merged = { ...local };
+  for (const [k, rv] of Object.entries(remoteObj || {})) {
+    if (!rv || typeof rv !== "object") continue;
+    const lv = local[k];
+    if (!lv || Number(rv.updated_at || 0) > Number(lv.updated_at || 0)) {
+      merged[k] = rv;
+    }
+  }
+  const entries = Object.entries(merged)
+    .sort((a, b) => Number((b[1] && b[1].updated_at) || 0) - Number((a[1] && a[1].updated_at) || 0))
+    .slice(0, 80);
+  try { localStorage.setItem(HCP_WATCH_KEY, JSON.stringify(Object.fromEntries(entries))); } catch {}
+}
+
+function _hcpFmtSec(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
+
+function _hcpSaveProgress(syncServer = false) {
+  const item = hcpState.item;
+  const v = $("hcpVideo");
+  if (!item || !v) return;
+  const t = Number(v.currentTime || 0);
+  if (!isFinite(t) || t < 1) return;
+  const dur = Number(v.duration || 0);
+  const ep = (hcpState.episodes || [])[hcpState.curEpIdx];
+  if (!ep) return;
+  const key = `${item.provider_id}|${item.item_id}`;
+  const hist = _hcpReadWatchHistory();
+  hist[key] = {
+    ep_idx: hcpState.curEpIdx,
+    ep_num: ep.episode_number || (hcpState.curEpIdx + 1),
+    time_sec: Math.floor(t),
+    duration: isFinite(dur) ? Math.floor(dur) : 0,
+    updated_at: Date.now(),
+  };
+  const trimmed = Object.fromEntries(
+    Object.entries(hist)
+      .sort((a, b) => Number((b[1] && b[1].updated_at) || 0) - Number((a[1] && a[1].updated_at) || 0))
+      .slice(0, 80)
+  );
+  try { localStorage.setItem(HCP_WATCH_KEY, JSON.stringify(trimmed)); } catch {}
+  if (syncServer) {
+    scheduleSyncUiPrefsToServer({ fields: { hcWatchHistory: JSON.stringify(trimmed) } });
+  }
+}
+
+function _hcpDestroyHls() {
+  if (hcpState.hls) {
+    try { hcpState.hls.destroy(); } catch {}
+    hcpState.hls = null;
+  }
+  const v = $("hcpVideo");
+  if (v) {
+    try { v.pause(); v.removeAttribute("src"); v.load(); } catch {}
+  }
+}
+
+function _hcpSetOverlay(text) {
+  const el = $("hcpOverlay");
+  if (!el) return;
+  if (!text) { el.classList.add("hidden"); el.textContent = ""; }
+  else { el.classList.remove("hidden"); el.textContent = text; }
+}
+
+function _hcpCloseModal() {
+  _hcpSaveProgress(true);
+  if (hcpState.saveTimer) { clearInterval(hcpState.saveTimer); hcpState.saveTimer = null; }
+  _hcpDestroyHls();
+  hcpState.reqSeq++;
+  const m = $("hcPlayerModal");
+  if (m) m.classList.add("hidden");
+}
+
+function _hcpRenderSeasons() {
+  const bar = $("hcpSeasonsBar");
+  if (!bar) return;
+  const list = hcpState.seasons || [];
+  if (list.length <= 1) {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+    return;
+  }
+  bar.classList.remove("hidden");
+  bar.innerHTML = list.map((s, idx) =>
+    `<button type="button" class="hcp-chip ${idx === hcpState.curSeasonIdx ? "active" : ""}" data-hcp-s="${idx}">${esc(s.label || s.title || `第${idx + 1}季`)}</button>`
+  ).join("");
+  bar.querySelectorAll("[data-hcp-s]").forEach((b) => {
+    b.onclick = () => _hcpSwitchSeason(Number(b.dataset.hcpS), true);
+  });
+}
+
+function _hcpRenderEpisodes() {
+  const rBar = $("hcpRangesBar");
+  const grid = $("hcpEpGrid");
+  if (!grid || !rBar) return;
+  const eps = hcpState.episodes || [];
+  if (!eps.length) {
+    rBar.classList.add("hidden");
+    grid.innerHTML = `<div class="muted" style="grid-column:1/-1">暂无可播放分集</div>`;
+    return;
+  }
+  const sz = hcpState.rangeSize;
+  const totalRanges = Math.ceil(eps.length / sz);
+  if (totalRanges > 1) {
+    rBar.classList.remove("hidden");
+    rBar.innerHTML = Array.from({ length: totalRanges }, (_, ri) => {
+      const a = ri * sz + 1;
+      const b = Math.min(eps.length, (ri + 1) * sz);
+      return `<button type="button" class="hcp-chip ${ri === hcpState.rangeIdx ? "active" : ""}" data-hcp-r="${ri}">${a}-${b}</button>`;
+    }).join("");
+    rBar.querySelectorAll("[data-hcp-r]").forEach((btn) => {
+      btn.onclick = () => { hcpState.rangeIdx = Number(btn.dataset.hcpR); _hcpRenderEpisodes(); };
+    });
+  } else {
+    rBar.classList.add("hidden");
+    rBar.innerHTML = "";
+  }
+  const start = hcpState.rangeIdx * sz;
+  const slice = eps.slice(start, start + sz);
+  grid.innerHTML = slice.map((ep, off) => {
+    const idx = start + off;
+    const lbl = ep.episode_number ? `${ep.episode_number}集` : (ep.title || `${idx + 1}`);
+    const locCls = ep.is_local ? "is-local" : "";
+    const tip = `${ep.title || lbl}${ep.is_local ? "（本地已下载·秒开）" : ""}`;
+    return `<button type="button" class="hcp-ep-btn ${idx === hcpState.curEpIdx ? "active" : ""} ${locCls}" data-hcp-ep="${idx}" title="${esc(tip)}">${esc(lbl)}</button>`;
+  }).join("");
+  grid.querySelectorAll("[data-hcp-ep]").forEach((btn) => {
+    btn.onclick = () => _hcpPlayEpisode(Number(btn.dataset.hcpEp));
+  });
+}
+
+async function _hcpFetchPlayInfo(item, epIndex1) {
+  const key = `${item.provider_id}|${item.item_id}|${epIndex1}`;
+  if (hcpState.prefetch[key]) return hcpState.prefetch[key];
+  const qs = new URLSearchParams({ provider_id: item.provider_id, item_id: item.item_id, ep: String(epIndex1) });
+  const r = await api(`${HC_API}/play_url?${qs.toString()}`);
+  hcpState.prefetch[key] = r;
+  return r;
+}
+
+function _hcpAttachStream(info, resumeSec = 0) {
+  const v = $("hcpVideo");
+  if (!v) return;
+  _hcpDestroyHls();
+  const src = info.stream_url;
+  const isHls = Boolean(info.is_hls);
+  const applySeekAndPlay = () => {
+    if (resumeSec > 2) {
+      try {
+        if (!v.duration || resumeSec < v.duration - 4) v.currentTime = resumeSec;
+      } catch {}
+    }
+    _hcpSetOverlay("");
+    v.play().catch(() => {});
+  };
+  if (isHls && window.Hls && window.Hls.isSupported()) {
+    const hls = new window.Hls({ enableWorker: true, maxBufferLength: 30 });
+    hcpState.hls = hls;
+    hls.loadSource(src);
+    hls.attachMedia(v);
+    hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+      if (resumeSec > 2) {
+        v.addEventListener("loadedmetadata", applySeekAndPlay, { once: true });
+      } else {
+        applySeekAndPlay();
+      }
+    });
+    hls.on(window.Hls.Events.ERROR, (_, data) => {
+      if (data && data.fatal) _hcpSetOverlay("播放流加载异常，可尝试切换其他集数");
+    });
+  } else {
+    v.src = src;
+    v.onloadedmetadata = applySeekAndPlay;
+    v.onerror = () => { _hcpSetOverlay("播放失败，可尝试切换其他集数"); };
+  }
+}
+
+async function _hcpPlayEpisode(idx0, resumeSec = 0) {
+  const eps = hcpState.episodes || [];
+  if (!eps.length || idx0 < 0 || idx0 >= eps.length) return;
+  const item = hcpState.item;
+  if (!item) return;
+
+  if (hcpState.curEpIdx !== idx0) _hcpSaveProgress(false);
+  hcpState.curEpIdx = idx0;
+  hcpState.rangeIdx = Math.floor(idx0 / hcpState.rangeSize);
+  _hcpRenderEpisodes();
+
+  const ep = eps[idx0];
+  const epNum1 = ep.index || (idx0 + 1);
+  const rBtn = $("hcpRestartBtn");
+  if (rBtn) rBtn.classList.toggle("hidden", !(resumeSec > 2));
+  const locHint = ep.is_local ? " · 本地秒开" : "";
+  const resumeHint = resumeSec > 2 ? ` · 续播 ${_hcpFmtSec(resumeSec)}` : "";
+  $("hcpSub").textContent = `${item.provider_title || ""} · 第 ${ep.episode_number || epNum1} / ${eps.length} 集${locHint}${resumeHint}`;
+  _hcpSetOverlay(`正在${ep.is_local ? "加载本地" : "解析"}第 ${ep.episode_number || epNum1} 集...`);
+  const mySeq = ++hcpState.reqSeq;
+
+  try {
+    const info = await _hcpFetchPlayInfo(item, epNum1);
+    if (mySeq !== hcpState.reqSeq) return;
+    if (info.is_local && !locHint) {
+      $("hcpSub").textContent = `${item.provider_title || ""} · 第 ${ep.episode_number || epNum1} / ${eps.length} 集 · 本地秒开${resumeHint}`;
+    }
+    _hcpAttachStream(info, resumeSec);
+    // 后台预解析下一集，实现无缝连播
+    if (idx0 + 1 < eps.length) {
+      const nextEp = eps[idx0 + 1];
+      _hcpFetchPlayInfo(item, nextEp.index || (idx0 + 2)).catch(() => {});
+    }
+  } catch (e) {
+    if (mySeq !== hcpState.reqSeq) return;
+    _hcpSetOverlay(`解析失败: ${e.message}`);
+  }
+}
+
+async function _hcpSwitchSeason(sIdx, autoPlay = true, tryResume = false) {
+  const target = (hcpState.seasons || [])[sIdx];
+  if (!target) return;
+  hcpState.curSeasonIdx = sIdx;
+  hcpState.item = target;
+  hcpState.episodes = [];
+  hcpState.curEpIdx = 0;
+  hcpState.rangeIdx = 0;
+  $("hcpTitle").textContent = target.title || "在线播放";
+  $("hcpSub").textContent = `${target.provider_title || ""} · 正在加载选集...`;
+  _hcpRenderSeasons();
+  _hcpRenderEpisodes();
+  _hcpSetOverlay("正在加载选集清单...");
+  const mySeq = ++hcpState.reqSeq;
+  try {
+    const qs = new URLSearchParams({ provider_id: target.provider_id, item_id: target.item_id });
+    const r = await api(`${HC_API}/episodes?${qs.toString()}`);
+    if (mySeq !== hcpState.reqSeq) return;
+    hcpState.episodes = Array.isArray(r.episodes) ? r.episodes : [];
+    _hcpRenderEpisodes();
+    if (autoPlay && hcpState.episodes.length) {
+      let startIdx = 0;
+      let startSec = 0;
+      if (tryResume) {
+        const rec = _hcpReadWatchHistory()[`${target.provider_id}|${target.item_id}`];
+        if (rec && Number(rec.ep_idx) >= 0 && Number(rec.ep_idx) < hcpState.episodes.length) {
+          const nearEnd = rec.duration > 15 && rec.time_sec >= rec.duration - 8;
+          if (nearEnd && rec.ep_idx + 1 < hcpState.episodes.length) {
+            startIdx = rec.ep_idx + 1;
+            startSec = 0;
+          } else {
+            startIdx = rec.ep_idx;
+            startSec = nearEnd ? 0 : Number(rec.time_sec || 0);
+          }
+        }
+      }
+      await _hcpPlayEpisode(startIdx, startSec);
+    } else if (!hcpState.episodes.length) {
+      _hcpSetOverlay("该组件暂未返回可播放选集");
+    }
+  } catch (e) {
+    if (mySeq !== hcpState.reqSeq) return;
+    _hcpSetOverlay(`获取选集失败: ${e.message}`);
+  }
+}
+
+function _hcpHandleEnded() {
+  if (!$("hcpAutoNext") || !$("hcpAutoNext").checked) return;
+  if (hcpState.curEpIdx + 1 < hcpState.episodes.length) {
+    _hcpPlayEpisode(hcpState.curEpIdx + 1);
+  } else if (hcpState.curSeasonIdx + 1 < hcpState.seasons.length) {
+    toast("本季已播完，自动切换下一季");
+    _hcpSwitchSeason(hcpState.curSeasonIdx + 1, true);
+  }
+}
+
+async function hcOpenPlayerModal(item) {
+  const modal = $("hcPlayerModal");
+  if (!modal) return;
+  modal.classList.remove("hidden");
+  _hcpDestroyHls();
+
+  hcpState.prefetch = {};
+  hcpState.seasons = [{
+    provider_id: item.provider_id,
+    provider_title: item.provider_title,
+    item_id: item.item_id,
+    title: item.title,
+    label: "当前季",
+    raw: item,
+  }];
+  hcpState.curSeasonIdx = 0;
+
+  // 绑定控制按钮
+  $("hcpCloseBtn").onclick = _hcpCloseModal;
+  modal.onclick = (e) => { if (e.target === modal) _hcpCloseModal(); };
+  $("hcpPrevBtn").onclick = () => { if (hcpState.curEpIdx > 0) _hcpPlayEpisode(hcpState.curEpIdx - 1, 0); };
+  $("hcpNextBtn").onclick = () => { if (hcpState.curEpIdx + 1 < hcpState.episodes.length) _hcpPlayEpisode(hcpState.curEpIdx + 1, 0); };
+  if ($("hcpRestartBtn")) {
+    $("hcpRestartBtn").onclick = () => {
+      const v = $("hcpVideo");
+      if (v) { v.currentTime = 0; v.play().catch(() => {}); }
+      $("hcpRestartBtn").classList.add("hidden");
+    };
+  }
+  $("hcpDlBtn").onclick = () => {
+    const cur = hcpState.item;
+    if (!cur) return;
+    hcEnqueue([cur.raw || cur], false);
+  };
+  const v = $("hcpVideo");
+  if (v) {
+    v.onended = _hcpHandleEnded;
+    v.onpause = () => _hcpSaveProgress(true);
+  }
+  if (hcpState.saveTimer) clearInterval(hcpState.saveTimer);
+  hcpState.saveTimer = setInterval(() => _hcpSaveProgress(true), 6000);
+
+  _hcpSwitchSeason(0, true, true);
+
+  // 异步探测多季（不阻塞首集秒开）
+  try {
+    const qs = new URLSearchParams({ provider_id: item.provider_id, title: item.title, item_id: item.item_id });
+    const sr = await api(`${HC_API}/seasons?${qs.toString()}`);
+    const list = Array.isArray(sr.seasons) ? sr.seasons : [];
+    if (list.length > 1) {
+      hcpState.seasons = list.map((s, idx) => ({
+        provider_id: s.provider_id || item.provider_id,
+        provider_title: s.provider_title || item.provider_title,
+        item_id: s.item_id,
+        title: s.title,
+        label: s.season_num ? `第${s.season_num}季` : (s.title || `第${idx + 1}季`),
+        raw: s,
+      }));
+      const matched = hcpState.seasons.findIndex((s) => String(s.item_id) === String(item.item_id));
+      hcpState.curSeasonIdx = matched >= 0 ? matched : 0;
+      _hcpRenderSeasons();
+    }
+  } catch {}
 }
 
 function hsOpenSeasonsModal(item) {

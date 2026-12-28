@@ -98,6 +98,8 @@ def classify_source(url: str) -> Tuple[str, str]:
         return "ytdlp_audio", f"B站音频 {urlparse(url).path.rsplit('/', 1)[-1][:18]}"
     if "youtube.com" in low or "youtu.be" in low:
         return "ytdlp_audio", f"YT音频 {urlparse(url).path.rsplit('/', 1)[-1][:18]}"
+    if "archive.org" in low:
+        return "ytdlp_audio", f"Archive 有声书 {urlparse(url).path.rsplit('/', 1)[-1][:18]}"
     return "ytdlp_audio", f"音频 {urlparse(url).netloc}"
 
 

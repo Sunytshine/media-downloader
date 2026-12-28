@@ -5,10 +5,13 @@ import asyncio
 import json
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from . import capy_backup
+from . import player as hc_player
 from .client import HappyCapyClient
 from .config import DOWNLOAD_DIR, load_settings, save_settings
 from .db import (
@@ -100,6 +103,26 @@ async def get_providers() -> dict[str, Any]:
         "count": len(providers),
         "providers": providers,
     }
+
+
+@router.get("/capyplayer/backup/export")
+async def export_capyplayer_backup(widgets_url: str | None = Query(None)) -> Response:
+    settings = load_settings()
+    target_url = (widgets_url or settings.get("widgets_url") or "").strip()
+    if not target_url:
+        raise HTTPException(status_code=400, detail="请先配置 widgets.json 地址")
+    try:
+        fname, raw_bytes, _ = await run_in_threadpool(capy_backup.build_backup_bytes, target_url)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"生成 CapyPlayer 备份失败: {exc}") from exc
+    return Response(
+        content=raw_bytes,
+        media_type="application/json",
+        headers={
+            "Content-Disposition": f'attachment; filename="{fname}"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.post("/providers/sync")
@@ -652,6 +675,40 @@ async def search_stream(req: SearchRequest) -> StreamingResponse:
                 yield line
 
     return StreamingResponse(gen(), media_type="application/x-ndjson")
+
+
+@router.get("/episodes")
+async def get_item_episodes(
+    provider_id: str = Query(...),
+    item_id: str = Query(...),
+    force: bool = Query(False),
+) -> dict[str, Any]:
+    try:
+        return await hc_player.list_episodes(provider_id, item_id, force=force)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"获取选集失败: {exc}") from exc
+
+
+@router.get("/play_url")
+async def get_episode_play_url(
+    provider_id: str = Query(...),
+    item_id: str = Query(...),
+    ep: int = Query(1, ge=1),
+) -> dict[str, Any]:
+    try:
+        return await hc_player.resolve_play_url(provider_id, item_id, ep)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"解析播放地址失败: {exc}") from exc
+
+
+@router.get("/stream")
+async def stream_proxied_media(
+    request: Request,
+    token: str = Query(..., min_length=8),
+) -> Response:
+    return await hc_player.proxy_stream(token, range_header=request.headers.get("range"))
 
 
 @router.get("/seasons")
