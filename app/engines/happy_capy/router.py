@@ -437,12 +437,22 @@ async def _find_series_seasons_core(
             search_kws.append(stripped_particle)
         if sinfo["short_keyword"] and sinfo["short_keyword"] not in search_kws:
             search_kws.append(sinfo["short_keyword"])
+        # 按中文逗号切分前缀（如 "十八岁太奶奶驾到，重整家族荣耀" -> "十八岁太奶奶驾到"）
+        # 可打破红果搜索对完整剧名精确匹配时的“去季号覆盖”机制
+        comma_head = _sre.split(r"[，,！!？?]", kw, maxsplit=1)[0].strip()
+        if len(comma_head) >= 4 and comma_head not in search_kws:
+            search_kws.append(comma_head)
+        # 若仍无更短关键词且主剧名较长，追加一个去掉末尾 2 字的短词用于还原真实季号标题
+        if len(search_kws) == 1 and len(kw) >= 6:
+            trimmed = kw[:-2].strip()
+            if len(trimmed) >= 4 and trimmed not in search_kws:
+                search_kws.append(trimmed)
 
     target_base = sinfo["base_title"] if not keyword else kw
     short_kw = (sinfo["short_keyword"] if not keyword else "")
     short_real_titles: dict[str, str] = {}
     for q_kw in search_kws:
-        is_short_q = bool(short_kw and q_kw == short_kw and q_kw != kw)
+        is_short_q = bool(q_kw != kw and len(q_kw) < len(kw))
         for pg in (1, 2):
             res = await client.search_one(
                 provider_id, ptitle, q_kw, page=pg, timeout=12.0, proxy_url=proxy_url

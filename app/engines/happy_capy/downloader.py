@@ -429,6 +429,19 @@ class DownloadManager:
                 )
                 size = final_file.stat().st_size
                 final_file = consolidate_same_title(out_dir, show_name, track_file=final_file) or final_file
+                try:
+                    from .emby_nfo import write_hc_movie_nfo
+                    await asyncio.to_thread(
+                        write_hc_movie_nfo,
+                        final_file,
+                        title,
+                        provider_title,
+                        category_title,
+                        str(task.get("poster_url") or ""),
+                        proxy_url,
+                    )
+                except Exception:
+                    pass
                 link_note = ""
                 if is_from_search(category_title):
                     lp = create_search_hardlink(final_file, extract_search_keyword(category_title), show_name)
@@ -561,6 +574,25 @@ class DownloadManager:
                         )
                     except OSError:
                         pass
+
+                try:
+                    from .emby_nfo import write_hc_series_nfo
+                    show_dir = series_dir.parent if sinfo["is_multi_season"] else series_dir
+                    show_title = (sinfo.get("canonical_base") or sinfo["base_title"]) if sinfo["is_multi_season"] else title
+                    s_num = int(sinfo.get("season_num") or 1)
+                    await asyncio.to_thread(
+                        write_hc_series_nfo,
+                        show_dir,
+                        series_dir,
+                        show_title,
+                        provider_title,
+                        category_title,
+                        s_num,
+                        str(task.get("poster_url") or ""),
+                        proxy_url,
+                    )
+                except Exception:
+                    pass
 
                 link_note = ""
                 if is_from_search(category_title):
