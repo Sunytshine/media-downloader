@@ -1136,6 +1136,9 @@
         <label class="check-label muted" style="font-size:12px;">
           <input type="checkbox" id="hbSkipDone" checked /> 跳过已下载
         </label>
+        <label class="check-label muted" style="font-size:12px;" title="跨组件同名检测：若其他组件已下载且集数不少于当前则自动跳过">
+          <input type="checkbox" id="hbSkipCross" /> 跳过他源已有(集数≥当前)
+        </label>
       </div>
 
       <div id="hbCatPickerWrap" class="hidden" style="margin-bottom:8px;padding:8px;background:var(--panel-2);border:1px solid var(--border);border-radius:8px;max-height:130px;overflow-y:auto;">
@@ -1217,6 +1220,29 @@
           </select>
         </div>
         <button id="huEnqueueBtn" class="btn btn-primary">一键补下所选 (0)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 跨组件同名剧对比确认弹窗 -->
+  <div id="hcCrossModal" class="modal hidden">
+    <div class="modal-card hs-card" style="max-width:560px;">
+      <div class="row-between" style="margin-bottom:8px;">
+        <div>
+          <strong style="font-size:15px;">跨源同名剧对比</strong>
+          <span id="hcxBadge" class="tag-mini" style="margin-left:8px;">对比中...</span>
+        </div>
+        <button id="hcxCloseBtn" class="btn btn-secondary btn-sm">关闭</button>
+      </div>
+      <div id="hcxBody" style="font-size:13px;line-height:1.6;">
+        <div class="muted" style="padding:12px 0;">正在读取双方第 1 集时长、分辨率与画面指纹...</div>
+      </div>
+      <div class="hs-foot" style="margin-top:12px;">
+        <button id="hcxPlayLocalBtn" class="btn btn-ghost btn-sm">播他源本地版</button>
+        <div class="row-gap">
+          <button id="hcxCancelBtn" class="btn btn-secondary btn-sm">取消</button>
+          <button id="hcxDownloadBtn" class="btn btn-primary btn-sm">仍继续下载</button>
+        </div>
       </div>
     </div>
   </div>

@@ -170,6 +170,7 @@ input:focus, select:focus, textarea:focus {
 .pill { position: absolute; top: 8px; right: 8px; padding: 2px 6px; border-radius: 5px; font-size: 11px; font-weight: 600; }
 .pill-done { background: rgba(34,197,94,.9); color: #052e16; }
 .pill-update { background: rgba(245,158,11,.95); color: #1c1917; }
+.pill-cross { position: absolute; left: 6px; bottom: 6px; max-width: calc(100% - 108px); padding: 2px 6px; border-radius: 5px; font-size: 10.5px; font-weight: 600; color: #1c1917; background: rgba(245,158,11,.88); backdrop-filter: blur(4px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
 .pill-active { background: rgba(59,130,246,.9); color: #fff; }
 .pill-remark { position: absolute; bottom: 6px; right: 6px; max-width: calc(100% - 12px); padding: 2px 6px; border-radius: 5px; font-size: 10.5px; font-weight: 500; color: #f8fafc; background: rgba(15,23,42,.78); backdrop-filter: blur(4px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
 .item-body { padding: 8px; display: flex; flex-direction: column; gap: 6px; flex: 1; }

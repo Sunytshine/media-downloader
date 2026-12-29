@@ -628,6 +628,71 @@ async function hcLoadBrowse(forceRefresh = false) {
   }
 }
 
+function hcOpenCrossCompareModal(item, match) {
+  const modal = $("hcCrossModal");
+  const body = $("hcxBody");
+  const badge = $("hcxBadge");
+  if (!modal || !body) { hcEnqueue([item], false); return; }
+  modal.classList.remove("hidden");
+  if (badge) { badge.textContent = "深度对比中..."; badge.style.cssText = "margin-left:8px;background:rgba(59,130,246,.2);color:#60a5fa"; }
+  const remEps = Number(item.latest_ep_count || 0) || (String(item.remark || "").match(/(\d{1,4})\s*集/) ? Number(String(item.remark).match(/(\d{1,4})\s*集/)[1]) : 0);
+  const locEps = Number(match.episode_count || 0);
+  body.innerHTML = `<div style="padding:6px 0;">
+    <div><b>本地已下：</b>${esc(match.title)} <span class="muted">（${esc(match.provider_title)} · ${locEps || "?"} 集）</span></div>
+    <div><b>当前新源：</b>${esc(item.title)} <span class="muted">（${esc(item.provider_title || item.provider_id)} · ${remEps || "?"} 集）</span></div>
+    <div class="muted" style="margin-top:8px;">正在用 ffprobe 探流时长/分辨率并计算第 1 集 dHash 画面指纹...</div>
+  </div>`;
+  const close = () => modal.classList.add("hidden");
+  if ($("hcxCloseBtn")) $("hcxCloseBtn").onclick = close;
+  if ($("hcxCancelBtn")) $("hcxCancelBtn").onclick = close;
+  if ($("hcxPlayLocalBtn")) $("hcxPlayLocalBtn").onclick = () => { close(); mvOpenByAbsPath(match.file_path, match.title); };
+  if ($("hcxDownloadBtn")) $("hcxDownloadBtn").onclick = () => { close(); hcEnqueue([item], false); };
+  modal.onclick = (e) => { if (e.target === modal) close(); };
+
+  api(`${HC_API}/compare`, {
+    method: "POST",
+    body: JSON.stringify({
+      local_path: match.file_path,
+      remote_provider_id: item.provider_id,
+      remote_item_id: item.item_id,
+      local_eps: locEps,
+      remote_eps: remEps,
+      include_dhash: true,
+    }),
+  }).then((res) => {
+    if (modal.classList.contains("hidden")) return;
+    const isSame = String(res.verdict || "").startsWith("same_show");
+    const isDiff = res.verdict === "diff_version";
+    if (badge) {
+      badge.textContent = res.badge || "对比完成";
+      badge.style.cssText = isSame
+        ? "margin-left:8px;background:rgba(34,197,94,.2);color:#4ade80"
+        : isDiff
+        ? "margin-left:8px;background:rgba(148,163,184,.2);color:#cbd5e1"
+        : "margin-left:8px;background:rgba(245,158,11,.2);color:#fbbf24";
+    }
+    const visTxt = res.visual_similarity_pct !== null && res.visual_similarity_pct !== undefined
+      ? `${res.visual_similarity_pct}% (汉明距离 ${res.dhash_hamming})`
+      : "未获取";
+    const diffTxt = res.dur_diff_sec !== null && res.dur_diff_sec !== undefined ? `${res.dur_diff_sec} 秒` : "-";
+    body.innerHTML = `<table style="width:100%;border-collapse:collapse;font-size:12.5px;margin-top:4px;">
+      <thead><tr style="border-bottom:1px solid var(--border);color:var(--muted);text-align:left;">
+        <th style="padding:5px 4px;">项目</th><th style="padding:5px 4px;">本地 (${esc(match.provider_title)})</th><th style="padding:5px 4px;">新源 (${esc(item.provider_title || item.provider_id)})</th>
+      </tr></thead>
+      <tbody>
+        <tr style="border-bottom:1px solid var(--border);"><td style="padding:5px 4px;">集数</td><td style="padding:5px 4px;">${locEps || "?"} 集</td><td style="padding:5px 4px;">${remEps || "?"} 集</td></tr>
+        <tr style="border-bottom:1px solid var(--border);"><td style="padding:5px 4px;">第1集时长</td><td style="padding:5px 4px;">${esc(res.local.duration_text)}</td><td style="padding:5px 4px;">${esc(res.remote.duration_text)}（差 ${esc(diffTxt)}）</td></tr>
+        <tr style="border-bottom:1px solid var(--border);"><td style="padding:5px 4px;">分辨率</td><td style="padding:5px 4px;">${esc(res.local.resolution)}</td><td style="padding:5px 4px;">${esc(res.remote.resolution)}</td></tr>
+        <tr style="border-bottom:1px solid var(--border);"><td style="padding:5px 4px;">画面相似度</td><td colspan="2" style="padding:5px 4px;">${esc(visTxt)}</td></tr>
+      </tbody>
+    </table>
+    <div style="margin-top:8px;font-size:12.5px;" class="muted">${esc(res.summary || "")}</div>`;
+  }).catch((err) => {
+    if (badge) badge.textContent = "对比失败";
+    body.innerHTML += `<div class="task-err" style="margin-top:6px;">对比失败：${esc(err.message)}</div>`;
+  });
+}
+
 function hcRenderItems() {
   const g = $("hcGrid");
   if (!state.hc.items.length) { g.innerHTML = `<div class="muted">暂无数据</div>`; return; }
@@ -678,6 +743,12 @@ function hcRenderItems() {
     }
     const remarkTxt = it.remark || (it.latest_ep_count > 0 ? `全${it.latest_ep_count}集` : "");
     if (remarkTxt) wrap.insertAdjacentHTML("beforeend", `<span class="pill-remark" title="${esc(remarkTxt)}">${esc(remarkTxt)}</span>`);
+    const crossList = Array.isArray(it.cross_matches) ? it.cross_matches : [];
+    if (!it.downloaded && crossList.length > 0) {
+      const c0 = crossList[0];
+      const cTxt = c0.episode_count > 0 ? `他源(${c0.episode_count}集)` : "他源已下";
+      wrap.insertAdjacentHTML("beforeend", `<span class="pill-cross" title="已在「${esc(c0.provider_title)}」下载：${esc(c0.title)}"> ${esc(cTxt)}</span>`);
+    }
     wrap.title = "点击选集在线观看";
     wrap.addEventListener("click", (e) => {
       if (e.target === cb || e.target.closest(".item-check")) return;
@@ -718,6 +789,8 @@ function hcRenderItems() {
         hcEnqueue([it], false);
       } else if (it.downloaded) {
         if (confirm("该资源已下载过，确定要强制重新下载吗？")) hcEnqueue([it], true);
+      } else if (Array.isArray(it.cross_matches) && it.cross_matches.length > 0) {
+        hcOpenCrossCompareModal(it, it.cross_matches[0]);
       } else {
         hcEnqueue([it], false);
       }
@@ -4737,9 +4810,11 @@ function hbBindEvents() {
             merge_value: mergeValue,
             max_file_mb: maxFileMb,
             max_episodes: 0,
+            skip_cross_downloaded: Boolean($("hbSkipCross") && $("hbSkipCross").checked),
           }),
         });
-        toast(`批量入队完成：新增 ${r.enqueued + r.requeued} 部，跳过 ${r.skipped} 部（低并发顺序下载中）`, 5000);
+        const crossTip = r.skipped_cross ? `，跨源跳过 ${r.skipped_cross} 部` : "";
+        toast(`批量入队完成：新增 ${r.enqueued + r.requeued} 部，跳过 ${r.skipped} 部${crossTip}（低并发顺序下载中）`, 5000);
         _hcMemCache.clear();
         hbClose();
         refreshHealth();

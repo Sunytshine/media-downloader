@@ -363,6 +363,7 @@ def _annotate_item_status(
     it: dict[str, Any],
     done_map: dict[tuple[str, str], dict[str, Any]],
     active_keys: set[tuple[str, str]],
+    cross_index: dict[str, list[dict[str, Any]]] | None = None,
 ) -> None:
     key = (it["provider_id"], it["item_id"])
     rec = done_map.get(key)
@@ -382,6 +383,11 @@ def _annotate_item_status(
     it["has_update"] = bool(downloaded and dl_eps > 0 and latest_eps > dl_eps)
     from .seasons import parse_season_info
     it["season_info"] = parse_season_info(str(it.get("title") or ""))
+    if cross_index is not None:
+        from .cross_dup import find_cross_matches
+        it["cross_matches"] = find_cross_matches(key[0], str(it.get("title") or ""), cross_index, key[1])
+    else:
+        it["cross_matches"] = []
 
 
 class CacheConfigRequest(BaseModel):
@@ -898,9 +904,13 @@ async def browse_category(
             pass
 
     done_map = get_downloaded_map(provider_id)
+    all_done_map = get_downloaded_map()
+    pt_map = {p["id"]: p.get("title") or p["id"] for p in providers.values()}
+    from .cross_dup import build_cross_index
+    cross_idx = build_cross_index(all_done_map, pt_map)
     active_keys = get_active_keys()
     for it in res["items"]:
-        _annotate_item_status(it, done_map, active_keys)
+        _annotate_item_status(it, done_map, active_keys, cross_index=cross_idx)
     return res
 
 
@@ -931,6 +941,9 @@ async def search_stream(req: SearchRequest) -> StreamingResponse:
     settings = load_settings()
     client = HappyCapyClient(settings["widgets_url"])
     done_map = get_downloaded_map()
+    pt_map = {p["id"]: p.get("title") or p["id"] for p in all_providers}
+    from .cross_dup import build_cross_index
+    cross_idx = build_cross_index(done_map, pt_map)
     active_keys = get_active_keys()
 
     async def gen():
@@ -944,7 +957,7 @@ async def search_stream(req: SearchRequest) -> StreamingResponse:
             obj = json.loads(line)
             if obj.get("type") == "result":
                 for it in obj.get("items") or []:
-                    _annotate_item_status(it, done_map, active_keys)
+                    _annotate_item_status(it, done_map, active_keys, cross_index=cross_idx)
                 yield json.dumps(obj, ensure_ascii=False) + "\n"
             else:
                 yield line
@@ -1244,12 +1257,43 @@ class CatSubRequest(BaseModel):
     enabled: bool = True
 
 
+class CrossCompareRequest(BaseModel):
+    local_path: str
+    remote_provider_id: str
+    remote_item_id: str
+    local_eps: int = 0
+    remote_eps: int = 0
+    include_dhash: bool = True
+
+
+@router.post("/compare")
+async def compare_cross_downloaded(req: CrossCompareRequest) -> dict[str, Any]:
+    """跨组件同名剧集第 1 集深度对比（ffprobe 时长/分辨率 + 72B dHash 画面指纹）。"""
+    from pathlib import Path
+    target = Path(req.local_path).resolve()
+    base = DOWNLOAD_DIR.resolve()
+    try:
+        target.relative_to(base)
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail="禁止访问下载目录以外的路径") from exc
+    from .cross_dup import compare_cross_media
+    return await compare_cross_media(
+        local_path=str(target),
+        remote_provider_id=req.remote_provider_id,
+        remote_item_id=req.remote_item_id,
+        local_eps=max(0, int(req.local_eps or 0)),
+        remote_eps=max(0, int(req.remote_eps or 0)),
+        include_dhash=bool(req.include_dhash),
+    )
+
+
 class BatchConfirmEnqueueRequest(BaseModel):
     merge_enabled: bool = True
     merge_mode: str = "duration"
     merge_value: int = 60
     max_file_mb: int = 0
     max_episodes: int = 0
+    skip_cross_downloaded: bool = False
 
 
 @router.post("/batch/scan")
@@ -1290,8 +1334,21 @@ async def confirm_batch_enqueue(req: BatchConfirmEnqueueRequest) -> dict[str, An
         return {"enqueued": 0, "requeued": 0, "skipped": 0}
     mode = req.merge_mode if req.merge_mode in ("duration", "episodes", "season") else "duration"
     val = max(1, min(int(req.merge_value or 60), 5000))
-    enqueued = requeued = skipped = 0
+    enqueued = requeued = skipped = skipped_cross = 0
+    cross_idx: dict[str, list[dict[str, Any]]] = {}
+    if req.skip_cross_downloaded:
+        from .cross_dup import build_cross_index
+        pt_map = {p["id"]: p.get("title") or p["id"] for p in load_providers()}
+        cross_idx = build_cross_index(get_downloaded_map(), pt_map)
     for it in items:
+        if req.skip_cross_downloaded and cross_idx:
+            from .cross_dup import find_cross_matches
+            cm = find_cross_matches(str(it.get("provider_id") or ""), str(it.get("title") or ""), cross_idx, str(it.get("item_id") or ""))
+            rem_eps = _extract_ep_count(str(it.get("remark") or ""))
+            if cm and any(int(c.get("episode_count") or 0) >= rem_eps for c in cm):
+                skipped += 1
+                skipped_cross += 1
+                continue
         payload = {
             **it,
             "force": False,
@@ -1310,7 +1367,7 @@ async def confirm_batch_enqueue(req: BatchConfirmEnqueueRequest) -> dict[str, An
         else:
             skipped += 1
     clear_scan_result()
-    return {"enqueued": enqueued, "requeued": requeued, "skipped": skipped}
+    return {"enqueued": enqueued, "requeued": requeued, "skipped": skipped, "skipped_cross": skipped_cross}
 
 
 @router.get("/batch/subs")
