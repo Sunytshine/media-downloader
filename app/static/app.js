@@ -478,8 +478,16 @@ function _hcUpdatePagerUi(pg, pgCnt, itemLen = null) {
   }
 }
 
+function hcSetSnapBtnState(label, highlight = false) {
+  const b = $("hcSnapBtn");
+  if (!b) return;
+  b.textContent = label || "快照";
+  b.classList.toggle("btn-secondary", Boolean(highlight));
+  b.classList.toggle("btn-ghost", !highlight);
+}
+
 function hcSelectProvider(pid) {
-  hcClearSearchSnapshot();
+  if (!state.hc.searchRunning) hcClearSearchSnapshot();
   state.hc.searchMode = false;
   state.hc.curPid = pid;
   state.hc.curCatId = "__home__";
@@ -489,6 +497,9 @@ function hcSelectProvider(pid) {
   $("hcSearchProg").classList.add("hidden");
   $("hcRangeControls").classList.remove("hidden");
   $("hcPager").classList.remove("hidden");
+  if (state.hc.searchRunning) {
+    hcSetSnapBtnState("快照 (搜索中)", true);
+  }
   hcRenderProviders();
   hcRenderHeader();
   hcRenderCats();
@@ -1083,6 +1094,20 @@ function hcApplySearchView() {
   });
   state.hc.items = list;
   hcRenderItems();
+  if (!list.length && src.length > 0 && curMode === "exact") {
+    const relCnt = src.filter((x) => (x.search_score || 0) >= 40).length;
+    const g = $("hcGrid");
+    if (g) {
+      g.innerHTML = `<div class="muted" style="grid-column:1/-1;padding:24px 12px;text-align:center;display:flex;flex-direction:column;gap:10px;align-items:center;">`
+        + `<div>「仅完整匹配」下无完全一致结果（共搜到 ${src.length} 条，相关度≥40 有 ${relCnt} 条；长标题建议缩短关键词）</div>`
+        + `<div class="row-gap" style="gap:8px;">`
+        + `<button type="button" id="hcEmptySwitchRel" class="btn btn-secondary btn-sm">切换为隐藏低相关 (${relCnt})</button>`
+        + `<button type="button" id="hcEmptySwitchAll" class="btn btn-ghost btn-sm">显示全部 (${src.length})</button>`
+        + `</div></div>`;
+      if ($("hcEmptySwitchRel")) $("hcEmptySwitchRel").onclick = () => { hcSetDefaultRelMode("rel", true); hcApplySearchView(); };
+      if ($("hcEmptySwitchAll")) $("hcEmptySwitchAll").onclick = () => { hcSetDefaultRelMode("all", true); hcApplySearchView(); };
+    }
+  }
   const progEl = $("hcSearchProgText");
   if (progEl && state.hc.searchMode && src.length > 0) {
     const base = String(progEl.dataset.baseText || progEl.textContent || "").replace(/\s*·\s*当前显示\s+\d+\/\d+\s*条.*$/, "");
@@ -1141,6 +1166,7 @@ async function hcLoadSnapshotById(snapId, overrideMode) {
 }
 
 async function hcOpenSnapModal() {
+  if (!state.hc.searchRunning) hcSetSnapBtnState("快照", false);
   const modal = $("hcSnapModal");
   const listEl = $("hcSnapList");
   const sumEl = $("hcSnapSummary");
@@ -1361,6 +1387,7 @@ async function hcSearch(overrideMode, forceLive = false) {
   }
   const rb = $("hcResearchBtn");
   if (rb) rb.classList.add("hidden");
+  hcSetSnapBtnState("快照", false);
   if (state.hc.abort) {
     hcResumeSearchWaiter();
     state.hc.abort.abort();
@@ -1409,12 +1436,26 @@ async function hcSearch(overrideMode, forceLive = false) {
         if (!l.trim()) continue;
         if (state.hc.searchPaused) await hcWaitSearchResume();
         if (myAbort.signal.aborted) break;
+        // 若用户已切换至其他组件/分类：降低搜索优先级，主动让路给前台浏览/播放请求
+        if (!state.hc.searchMode) {
+          let waited = 0;
+          while (Number(state.hc.fgBusy || 0) > 0 && waited < 4000 && !myAbort.signal.aborted) {
+            await new Promise((res) => setTimeout(res, 150));
+            waited += 150;
+          }
+          if (myAbort.signal.aborted) break;
+          await new Promise((res) => setTimeout(res, 120));
+        }
         const m = JSON.parse(l);
         if (m.type === "start") {
           totalProvs = m.total || 0;
           const startTxt = `并发搜索 ${m.total} 个组件...`;
-          $("hcSearchProgText").dataset.baseText = startTxt;
-          $("hcSearchProgText").textContent = startTxt;
+          if (state.hc.searchMode) {
+            $("hcSearchProgText").dataset.baseText = startTxt;
+            $("hcSearchProgText").textContent = startTxt;
+          } else {
+            hcSetSnapBtnState(`快照 (0/${totalProvs})`, true);
+          }
         } else if (m.type === "result") {
           doneProvs = Number(m.done || doneProvs);
           if (m.error) errs += 1;
@@ -1423,31 +1464,42 @@ async function hcSearch(overrideMode, forceLive = false) {
             state.hc.searchRawItems.push(...m.items);
             found += m.items.length;
             const now = Date.now();
-            if (now - lastRenderTs > 180) { hcApplySearchView(); lastRenderTs = now; }
+            if (state.hc.searchMode && now - lastRenderTs > 180) { hcApplySearchView(); lastRenderTs = now; }
             if (now - lastSaveTs > 600) {
               const fNoteS = filteredLow ? ` · 已过滤低相关 ${filteredLow} 条` : "";
               hcSaveSearchSnapshot({ keyword: kw, scope, provider_ids: pids, mode: filterEl ? filterEl.value : mode, min_score: minScore, found, filtered_low: filteredLow, total_provs: totalProvs, errs, status_text: `进度 ${m.done}/${m.total} · 命中 ${found} 条${fNoteS}` });
               lastSaveTs = now;
             }
           }
-          $("hcSearchProgFill").style.width = `${Math.round((m.done / Math.max(1, m.total)) * 100)}%`;
           const fNote = filteredLow ? ` · 已过滤低相关 ${filteredLow} 条` : "";
           const progTxt = `进度 ${m.done}/${m.total} · 命中 ${found} 条${fNote}` + (errs ? ` · 超时/异常 ${errs}` : "");
-          $("hcSearchProgText").dataset.baseText = progTxt;
-          $("hcSearchProgText").textContent = state.hc.searchPaused ? `${progTxt} · 已暂停` : progTxt;
+          if (state.hc.searchMode) {
+            $("hcSearchProgFill").style.width = `${Math.round((m.done / Math.max(1, m.total)) * 100)}%`;
+            $("hcSearchProgText").dataset.baseText = progTxt;
+            $("hcSearchProgText").textContent = state.hc.searchPaused ? `${progTxt} · 已暂停` : progTxt;
+          } else {
+            hcSetSnapBtnState(`快照 (${m.done}/${m.total})`, true);
+          }
         } else if (m.type === "done") {
           const fNote = filteredLow ? `（已过滤低相关 ${filteredLow} 条）` : "";
           const doneText = `搜索完成（${m.total} 个组件），命中 ${found} 条${fNote}`;
-          $("hcSearchProgText").dataset.baseText = doneText;
-          $("hcSearchProgText").textContent = doneText;
-          hcApplySearchView();
-          if (rb) { rb.classList.remove("hidden"); rb.onclick = () => hcSearch(null, true); }
           if (found > 0) {
             hcSaveSearchSnapshot({ keyword: kw, scope, provider_ids: pids, mode: filterEl ? filterEl.value : mode, min_score: minScore, found, filtered_low: filteredLow, total_provs: m.total, errs, status_text: doneText });
           } else {
             hcClearSearchSnapshot();
           }
-          if (!state.hc.items.length) $("hcGrid").innerHTML = `<div class="muted">未找到相关影片（可切换「显示全部」查看低相关结果）</div>`;
+          if (state.hc.searchMode) {
+            $("hcSearchProgText").dataset.baseText = doneText;
+            $("hcSearchProgText").textContent = doneText;
+            hcApplySearchView();
+            if (rb) { rb.classList.remove("hidden"); rb.onclick = () => hcSearch(null, true); }
+            if (!state.hc.items.length) $("hcGrid").innerHTML = `<div class="muted">未找到相关影片（可切换「显示全部」查看低相关结果）</div>`;
+          } else {
+            // 非弹窗完成提示：高亮「快照」按钮显示已完成，绝不打断当前浏览
+            hcSetSnapBtnState(`快照 (已完成·${found})`, true);
+            const sb = $("hcSnapBtn");
+            if (sb) sb.title = `后台搜索「${kw}」已完成（命中 ${found} 条），点击查看快照`;
+          }
         }
       }
     }
@@ -4374,11 +4426,13 @@ function _hcpUpdateOsc() {
   if (playBtn) playBtn.textContent = v.paused ? "▶" : "❚❚";
   const cur = Number(v.currentTime || 0);
   const dur = Number.isFinite(v.duration) ? v.duration : 0;
-  if ($("hcpCurTime")) $("hcpCurTime").textContent = _hcpFmtClock(cur);
-  if ($("hcpRemTime")) $("hcpRemTime").textContent = dur > 0 ? `-${_hcpFmtClock(Math.max(0, dur - cur))}` : "-00:00:00";
-  const pct = dur > 0 ? Math.min(100, Math.max(0, (cur / dur) * 100)) : 0;
-  if ($("hcpSeekFill")) $("hcpSeekFill").style.width = `${pct.toFixed(2)}%`;
-  if ($("hcpSeekKnob")) $("hcpSeekKnob").style.left = `${pct.toFixed(2)}%`;
+  if (!hcpState.seeking) {
+    if ($("hcpCurTime")) $("hcpCurTime").textContent = _hcpFmtClock(cur);
+    if ($("hcpRemTime")) $("hcpRemTime").textContent = dur > 0 ? `-${_hcpFmtClock(Math.max(0, dur - cur))}` : "-00:00:00";
+    const pct = dur > 0 ? Math.min(100, Math.max(0, (cur / dur) * 100)) : 0;
+    if ($("hcpSeekFill")) $("hcpSeekFill").style.width = `${pct.toFixed(2)}%`;
+    if ($("hcpSeekKnob")) $("hcpSeekKnob").style.left = `${pct.toFixed(2)}%`;
+  }
   let bufAhead = 0;
   let bufEnd = 0;
   try {
@@ -4395,7 +4449,7 @@ function _hcpUpdateOsc() {
   if ($("hcpSeekBuf")) $("hcpSeekBuf").style.width = `${bufPct.toFixed(2)}%`;
   if ($("hcpCacheStat")) $("hcpCacheStat").textContent = `Cache: ${_hcpFmtCache(bufAhead)}`;
   if ($("hcpVolSlider") && document.activeElement !== $("hcpVolSlider")) {
-    $("hcpVolSlider").value = String(v.muted ? 0 : v.volume);
+    $("hcpVolSlider").value = String(v.muted ? 0 : _hcpGetUiVol());
   }
 }
 
@@ -4505,9 +4559,10 @@ function _hcpShowStatsPanel() {
 }
 
 const _HCP_CTRL_PREFS_KEY = "md_hcp_ctrl_prefs_v1";
+const _HCP_UI_VOL_KEY = "md_hcp_ui_vol_v1";
 
 function _hcpGetCtrlPrefs() {
-  const def = { seekStep: 10, seekShiftStep: 30, volMode: "fixed", volFixed: 5, volPct: 20 };
+  const def = { seekStep: 10, seekShiftStep: 30, volMode: "fixed", volFixed: 5, volPct: 20, volScale: 100, volCurve: "linear" };
   try {
     const raw = JSON.parse(localStorage.getItem(_HCP_CTRL_PREFS_KEY) || "{}");
     if (!raw || typeof raw !== "object") return def;
@@ -4516,7 +4571,9 @@ function _hcpGetCtrlPrefs() {
     const volMode = raw.volMode === "pct" ? "pct" : "fixed";
     const volFixed = Math.max(1, Math.min(50, Math.round(Number(raw.volFixed) || def.volFixed)));
     const volPct = Math.max(1, Math.min(100, Math.round(Number(raw.volPct) || def.volPct)));
-    return { seekStep, seekShiftStep, volMode, volFixed, volPct };
+    const volScale = Math.max(10, Math.min(200, Math.round(Number(raw.volScale) || def.volScale)));
+    const volCurve = raw.volCurve === "square" ? "square" : "linear";
+    return { seekStep, seekShiftStep, volMode, volFixed, volPct, volScale, volCurve };
   } catch {
     return def;
   }
@@ -4530,10 +4587,68 @@ function _hcpSaveCtrlPrefs(next) {
     volMode: next.volMode === "pct" ? "pct" : (next.volMode === "fixed" ? "fixed" : cur.volMode),
     volFixed: Math.max(1, Math.min(50, Math.round(Number(next.volFixed ?? cur.volFixed) || 5))),
     volPct: Math.max(1, Math.min(100, Math.round(Number(next.volPct ?? cur.volPct) || 20))),
+    volScale: Math.max(10, Math.min(200, Math.round(Number(next.volScale ?? cur.volScale) || 100))),
+    volCurve: next.volCurve === "square" ? "square" : (next.volCurve === "linear" ? "linear" : cur.volCurve),
   };
   try { localStorage.setItem(_HCP_CTRL_PREFS_KEY, JSON.stringify(merged)); } catch {}
   _hcpApplyCtrlPrefTooltips();
+  _hcpReapplyUiVol();
   return merged;
+}
+
+function _hcpToRealVol(uiVol, prefs) {
+  const p = prefs || _hcpGetCtrlPrefs();
+  const u = Math.max(0, Math.min(1, Number(uiVol) || 0));
+  const curved = p.volCurve === "square" ? (u * u) : u;
+  return Math.max(0, Math.min(1, curved * (p.volScale / 100)));
+}
+
+function _hcpGetUiVol() {
+  if (typeof hcpState.uiVol === "number" && Number.isFinite(hcpState.uiVol)) return hcpState.uiVol;
+  try {
+    const s = localStorage.getItem(_HCP_UI_VOL_KEY);
+    if (s !== null) {
+      const n = Number(s);
+      if (Number.isFinite(n) && n >= 0 && n <= 1) {
+        hcpState.uiVol = n;
+        return n;
+      }
+    }
+  } catch {}
+  const p = _hcpGetCtrlPrefs();
+  const v = $("hcpVideo");
+  const raw = v ? Number(v.volume || 1) : 1;
+  const unscaled = Math.max(0, Math.min(1, raw / Math.max(0.1, p.volScale / 100)));
+  const ui = p.volCurve === "square" ? Math.sqrt(unscaled) : unscaled;
+  hcpState.uiVol = ui;
+  return ui;
+}
+
+function _hcpSetUiVol(uiVol, save = true) {
+  const vv = $("hcpVideo");
+  const u = Math.max(0, Math.min(1, Number(uiVol) || 0));
+  hcpState.uiVol = u;
+  if (save) {
+    try { localStorage.setItem(_HCP_UI_VOL_KEY, String(u)); } catch {}
+  }
+  if (vv) {
+    if (u < 0.0001) {
+      vv.volume = 0;
+      vv.muted = true;
+    } else {
+      vv.volume = _hcpToRealVol(u);
+      vv.muted = false;
+    }
+  }
+  _hcpSyncMuteBtn();
+  _hcpUpdateOsc();
+}
+
+function _hcpReapplyUiVol() {
+  const vv = $("hcpVideo");
+  if (!vv) return;
+  if (vv.muted) return;
+  vv.volume = _hcpToRealVol(_hcpGetUiVol());
 }
 
 function _hcpApplyCtrlPrefTooltips() {
@@ -4553,7 +4668,7 @@ function _hcpAdjustVolume(dir) {
   const vv = $("hcpVideo");
   if (!vv) return;
   const p = _hcpGetCtrlPrefs();
-  let nextVol = vv.muted ? 0 : vv.volume;
+  let nextVol = vv.muted ? 0 : _hcpGetUiVol();
   if (dir > 0) vv.muted = false;
   if (p.volMode === "pct") {
     const ratio = p.volPct / 100;
@@ -4567,16 +4682,11 @@ function _hcpAdjustVolume(dir) {
     nextVol = nextVol + delta;
   }
   if (nextVol < 0.0001) {
-    vv.volume = 0;
-    vv.muted = true;
+    _hcpSetUiVol(0, true);
   } else {
-    // 保留完整浮点精度（最低 0.0001 即 0.01%），防止任何百分比衰减在边界被四舍五入卡住；不影响滑块手动拖动
-    vv.volume = Math.max(0.0001, Math.min(1, nextVol));
-    if (dir > 0) vv.muted = false;
+    _hcpSetUiVol(Math.max(0.0001, Math.min(1, nextVol)), true);
   }
-  _hcpSyncMuteBtn();
-  _hcpUpdateOsc();
-  _hcpShowHud(_hcpFmtVol(vv.volume, vv.muted));
+  _hcpShowHud(_hcpFmtVol(_hcpGetUiVol(), vv.muted));
 }
 
 function _hcpShowPrefsPanel() {
@@ -4606,6 +4716,17 @@ function _hcpShowPrefsPanel() {
         <span>百分比增减幅度</span>
         <span><input id="hcpPrefVolPct" type="number" min="1" max="100" value="${p.volPct}" style="width:68px;padding:3px 6px;text-align:right;"> %</span>
       </label>
+      <label class="hcp-info-row" style="align-items:center;" title="例如设 50%，界面 40% 实际输出 20%">
+        <span>音量缩放比例</span>
+        <span><input id="hcpPrefVolScale" type="number" min="10" max="200" value="${p.volScale}" style="width:68px;padding:3px 6px;text-align:right;"> %</span>
+      </label>
+      <label class="hcp-info-row" style="align-items:center;" title="平方曲线让低音量段更细腻，100% 仍可拉满">
+        <span>音量曲线</span>
+        <select id="hcpPrefVolCurve" style="padding:3px 6px;">
+          <option value="linear" ${p.volCurve === "linear" ? "selected" : ""}>线性（默认）</option>
+          <option value="square" ${p.volCurve === "square" ? "selected" : ""}>平方曲线（低音细腻）</option>
+        </select>
+      </label>
       <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:4px;">
         <button type="button" id="hcpPrefResetBtn" class="btn btn-ghost btn-sm">恢复默认</button>
         <button type="button" id="hcpPrefSaveBtn" class="btn btn-primary btn-sm">保存设置</button>
@@ -4620,15 +4741,17 @@ function _hcpShowPrefsPanel() {
         volMode: $("hcpPrefVolMode").value,
         volFixed: $("hcpPrefVolFixed").value,
         volPct: $("hcpPrefVolPct").value,
+        volScale: $("hcpPrefVolScale").value,
+        volCurve: $("hcpPrefVolCurve").value,
       });
-      toast(`已保存：←/→ ${saved.seekStep}s，Shift ${saved.seekShiftStep}s，音量 ${saved.volMode === "pct" ? `±${saved.volPct}%比例` : `±${saved.volFixed}%固定`}`);
+      toast(`已保存：←/→ ${saved.seekStep}s，Shift ${saved.seekShiftStep}s，缩放 ${saved.volScale}%（${saved.volCurve === "square" ? "平方" : "线性"}）`);
       const ip = $("hcpInfoPanel");
       if (ip) ip.classList.add("hidden");
     };
   }
   if ($("hcpPrefResetBtn")) {
     $("hcpPrefResetBtn").onclick = () => {
-      _hcpSaveCtrlPrefs({ seekStep: 10, seekShiftStep: 30, volMode: "fixed", volFixed: 5, volPct: 20 });
+      _hcpSaveCtrlPrefs({ seekStep: 10, seekShiftStep: 30, volMode: "fixed", volFixed: 5, volPct: 20, volScale: 100, volCurve: "linear" });
       toast("已恢复默认步进与音量设置");
       _hcpShowPrefsPanel();
     };
@@ -4697,6 +4820,14 @@ function _hcpBindOscAndMenu() {
   const v = $("hcpVideo");
   if (wrap) {
     wrap.addEventListener("mousemove", _hcpShowOsc);
+    wrap.addEventListener("wheel", (e) => {
+      if (e.target.closest("#hcpMpvMenu, #hcpInfoPanel")) return;
+      if (!e.deltaY) return;
+      e.preventDefault();
+      e.stopPropagation();
+      _hcpAdjustVolume(e.deltaY < 0 ? 1 : -1);
+      _hcpShowOsc();
+    }, { passive: false });
     wrap.addEventListener("mouseleave", () => {
       const menuOpen = $("hcpMpvMenu") && !$("hcpMpvMenu").classList.contains("hidden");
       if (v && !v.paused && !menuOpen) wrap.classList.remove("hcp-osc-visible");
@@ -4710,6 +4841,15 @@ function _hcpBindOscAndMenu() {
       else { v.pause(); _hcpShowHud("已暂停"); }
       _hcpShowOsc();
       e.stopPropagation();
+    });
+    v.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const menu = $("hcpMpvMenu");
+      if (menu && !menu.classList.contains("hidden")) { _hcpCloseMenu(); return; }
+      if (v.paused) { v.play().catch(() => {}); _hcpShowHud("继续播放"); }
+      else { v.pause(); _hcpShowHud("已暂停"); }
+      _hcpShowOsc();
     });
     v.addEventListener("dblclick", (e) => { e.stopPropagation(); _hcpToggleFullscreen(); });
     ["timeupdate", "progress", "loadedmetadata", "play", "pause", "volumechange", "ratechange", "waiting", "canplay"].forEach((evName) => {
@@ -4734,34 +4874,54 @@ function _hcpBindOscAndMenu() {
   if ($("hcpVolSlider")) {
     $("hcpVolSlider").oninput = () => {
       if (!v) return;
-      const val = Number($("hcpVolSlider").value);
-      v.muted = val === 0;
-      v.volume = val;
-      _hcpSyncMuteBtn();
+      _hcpSetUiVol(Number($("hcpVolSlider").value), true);
     };
   }
-  // 进度条点击/拖动 seek
+  // 进度条点击/拖动 seek（拖动过程仅实时预览，松手时提交一次 seek，避免频繁打爆代理/HLS流）
   const sw = $("hcpSeekWrap");
   if (sw && v) {
-    let seeking = false;
-    const seekAt = (clientX) => {
-      if (!Number.isFinite(v.duration) || v.duration <= 0) return;
+    let pendingRatio = null;
+    const calcRatio = (clientX) => {
       const rect = sw.getBoundingClientRect();
-      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
-      v.currentTime = ratio * v.duration;
-      _hcpUpdateOsc();
+      return Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+    };
+    const previewAt = (clientX) => {
+      const ratio = calcRatio(clientX);
+      pendingRatio = ratio;
+      const pct = ratio * 100;
+      if ($("hcpSeekFill")) $("hcpSeekFill").style.width = `${pct.toFixed(2)}%`;
+      if ($("hcpSeekKnob")) $("hcpSeekKnob").style.left = `${pct.toFixed(2)}%`;
+      if (Number.isFinite(v.duration) && v.duration > 0) {
+        const t = ratio * v.duration;
+        if ($("hcpCurTime")) $("hcpCurTime").textContent = _hcpFmtClock(t);
+        if ($("hcpRemTime")) $("hcpRemTime").textContent = `-${_hcpFmtClock(Math.max(0, v.duration - t))}`;
+      }
+    };
+    const commitSeek = () => {
+      if (pendingRatio !== null && Number.isFinite(v.duration) && v.duration > 0) {
+        try { v.currentTime = pendingRatio * v.duration; } catch {}
+      }
+      pendingRatio = null;
     };
     sw.addEventListener("pointerdown", (e) => {
-      seeking = true;
-      seekAt(e.clientX);
+      if (e.button !== 0) return;
+      hcpState.seeking = true;
+      previewAt(e.clientX);
       try { sw.setPointerCapture(e.pointerId); } catch {}
+      e.preventDefault();
       e.stopPropagation();
     });
-    sw.addEventListener("pointermove", (e) => { if (seeking) seekAt(e.clientX); });
+    sw.addEventListener("pointermove", (e) => {
+      if (!hcpState.seeking) return;
+      previewAt(e.clientX);
+      e.preventDefault();
+    });
     const endSeek = (e) => {
-      if (!seeking) return;
-      seeking = false;
+      if (!hcpState.seeking) return;
+      hcpState.seeking = false;
       try { sw.releasePointerCapture(e.pointerId); } catch {}
+      commitSeek();
+      _hcpUpdateOsc();
     };
     sw.addEventListener("pointerup", endSeek);
     sw.addEventListener("pointercancel", endSeek);
@@ -5092,6 +5252,7 @@ async function _hcpFetchPlayInfo(item, epIndex1) {
   if (!hcpState.inflight) hcpState.inflight = {};
   if (hcpState.inflight[key]) return hcpState.inflight[key];
   const qs = new URLSearchParams({ provider_id: item.provider_id, item_id: item.item_id, ep: String(epIndex1) });
+  state.hc.fgBusy = (state.hc.fgBusy || 0) + 1;
   const p = api(`${HC_API}/play_url?${qs.toString()}`).then((r) => {
     hcpState.prefetch[key] = r;
     delete hcpState.inflight[key];
@@ -5099,6 +5260,8 @@ async function _hcpFetchPlayInfo(item, epIndex1) {
   }).catch((err) => {
     delete hcpState.inflight[key];
     throw err;
+  }).finally(() => {
+    state.hc.fgBusy = Math.max(0, (state.hc.fgBusy || 0) - 1);
   });
   hcpState.inflight[key] = p;
   return p;
@@ -5114,6 +5277,7 @@ function _hcpAttachStream(info, resumeSec = 0) {
   const isHls = Boolean(info.is_hls);
   const applySeekAndPlay = () => {
     _playerApplyToEl(v);
+    _hcpReapplyUiVol();
     if (resumeSec > 2) {
       try {
         if (!v.duration || resumeSec < v.duration - 4) v.currentTime = resumeSec;
@@ -5259,11 +5423,7 @@ function _hcpHandleEnded() {
 }
 
 async function hcOpenPlayerModal(item) {
-  // 打开播放时若后台正在全源搜索，自动暂停避免上游并发排队拖慢开播
-  if (state.hc.searchRunning && !state.hc.searchPaused) {
-    hcTogglePauseSearch();
-    toast("已自动暂停后台搜索，优先加载播放");
-  }
+  // 前台打开播放时提高播放优先级（后台搜索通过 fgBusy 自动让路，不再强行暂停，只有点暂停/停止才停）
   const modal = $("hcPlayerModal");
   if (!modal) return;
   modal.classList.remove("hidden");

@@ -51,6 +51,8 @@ DEFAULT_GLOBAL_SETTINGS: dict[str, Any] = {
     "hc_min_free_gb": 100,
     "global_min_free_gb": 100,
     "hc_folder_template": "provider",
+    "hc_pc_transcode_url": os.getenv("PC_TRANSCODE_URL", ""),
+    "hc_pc_transcode_token": os.getenv("PC_TRANSCODE_TOKEN", ""),
     "generic_max_concurrent": 2,
     "generic_default_proxy": True,
     "generic_subdir": "通用",

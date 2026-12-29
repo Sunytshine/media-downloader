@@ -43,16 +43,23 @@ class HappyCapyClient:
     def _make_client(self, timeout: float | None = None) -> httpx.AsyncClient:
         # 代理跟随后端：直接访问局域网内的 Happy Capy 容器，不强制叠加外部代理
         headers = {"User-Agent": "HappyCapyDownloader/1.0"}
-        params: dict[str, str] | None = None
+        event_hooks: dict[str, list[Any]] = {}
         if self.token:
-            params = {"token": self.token}
             headers["X-Token"] = self.token
+            tok = self.token
+
+            async def _inject_token(request: httpx.Request) -> None:
+                # 兼容 httpx 0.28+：避免 AsyncClient(params=...) 覆盖 URL 上原有的 category/page/q 参数
+                if "token" not in request.url.params:
+                    request.url = request.url.copy_merge_params({"token": tok})
+
+            event_hooks["request"] = [_inject_token]
         return httpx.AsyncClient(
             timeout=httpx.Timeout(timeout or self.timeout),
             follow_redirects=True,
             trust_env=False,
             headers=headers,
-            params=params,
+            event_hooks=event_hooks,
         )
 
     async def fetch_providers(self) -> list[dict[str, Any]]:

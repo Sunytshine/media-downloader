@@ -248,6 +248,13 @@ def merge_season_dir(
             "failed_groups": [],
         }
 
+    # 若配置了 PC 硬编节点且当前在线空闲，自动把少数异类分辨率/编码统一为该季主流规格；离线则无感降级
+    try:
+        from .pc_transcode_helper import normalize_outliers_via_pc
+        normalize_outliers_via_pc(probed, probe_media_info)
+    except Exception:
+        pass
+
     eff_max_mb = max(0, min(int(max_file_mb or 0), 102400))
     groups = _group_episodes(probed, merge_mode=eff_mode, merge_value=eff_val, max_file_mb=eff_max_mb)
     merged_groups: list[dict[str, Any]] = []

@@ -1138,7 +1138,8 @@ async def api_clear_search_snapshots() -> dict[str, Any]:
 
 
 def _extract_upstream_err(exc: Exception) -> str:
-    """从 httpx.HTTPStatusError 中提取上游可读错误原因，避免透传冗长的默认 URL/MDN 文案。"""
+    """从 httpx.HTTPStatusError 中提取上游可读错误原因，避免透传冗长的默认 URL/MDN 文案并自动脱敏 token。"""
+    import re
     resp = getattr(exc, "response", None)
     if resp is not None:
         code = getattr(resp, "status_code", "")
@@ -1153,10 +1154,10 @@ def _extract_upstream_err(exc: Exception) -> str:
             except Exception:
                 detail = ""
         if detail:
-            return f"上游源异常 ({code})：{detail}"
+            return re.sub(r"([?&](?:token|access_token|api_key|key)=)[^&\s'\"]+", r"\1***", f"上游源异常 ({code})：{detail}", flags=re.I)
         if code:
             return f"上游源异常 (HTTP {code})"
-    return str(exc)
+    return re.sub(r"([?&](?:token|access_token|api_key|key)=)[^&\s'\"]+", r"\1***", str(exc), flags=re.I)
 
 
 @router.get("/episodes")
