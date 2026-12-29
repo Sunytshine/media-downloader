@@ -397,8 +397,18 @@ class DownloadManager:
                     seen_paths.add(ep_path)
                     episodes.append(ep_info)
             else:
-                # 2) 标准后端组件：直接读取 seasons[].episodes[] 全部分集
-                episodes = await client.get_all_episodes(provider_id, item_id)
+                # 2) 标准后端组件：读取全部分集，并自动剔除「ep1=正片 + 后续为推荐视频」中的推荐项
+                from .player import _mark_rec_episodes
+                raw_eps = await client.get_all_episodes(provider_id, item_id)
+                if len(raw_eps) >= 2:
+                    tagged = _mark_rec_episodes(
+                        [{**e, "title": e.get("title") or e.get("episode_title") or ""} for e in raw_eps],
+                        provider_id,
+                    )
+                    non_rec = [e for e in tagged if not e.get("is_rec")]
+                    episodes = non_rec if non_rec else raw_eps
+                else:
+                    episodes = raw_eps
                 if max_eps_limit > 0:
                     episodes = episodes[:max_eps_limit]
 
