@@ -33,8 +33,13 @@ _UA = (
 # 选集列表短时缓存（2 min）
 _EP_CACHE_LOCK = threading.Lock()
 _EP_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
-_EP_CACHE_TTL = 120.0
+_EP_CACHE_TTL = 600.0
 _EP_CACHE_MAX = 80
+
+_PLAY_CACHE_LOCK = threading.Lock()
+_PLAY_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+_PLAY_CACHE_TTL = 300.0
+_PLAY_CACHE_MAX = 160
 
 # 播放流 token 映射表（彻底防 SSRF 并避免超长/暴露上游 Headers）
 _TOKEN_LOCK = threading.Lock()
@@ -335,6 +340,14 @@ async def resolve_play_url(provider_id: str, item_id: str, ep: int) -> dict[str,
             "stream_url": _make_local_stream_url(lf),
         }
 
+    cache_key = f"{provider_id}|{item_id}|{ep_i}"
+    now = time.time()
+    with _PLAY_CACHE_LOCK:
+        hit = _PLAY_CACHE.get(cache_key)
+        if hit and (now - hit[0]) < _PLAY_CACHE_TTL:
+            _PLAY_CACHE.move_to_end(cache_key)
+            return dict(hit[1])
+
     settings = load_settings()
     client = HappyCapyClient(settings["widgets_url"])
     use_proxy = get_provider_proxy(provider_id)
@@ -362,7 +375,7 @@ async def resolve_play_url(provider_id: str, item_id: str, ep: int) -> dict[str,
         headers["User-Agent"] = _UA
 
     tok = _register_token(raw_url, headers, use_proxy, fallback_url=fallback_url)
-    return {
+    res = {
         "provider_id": provider_id,
         "item_id": item_id,
         "ep": ep_i,
@@ -372,6 +385,12 @@ async def resolve_play_url(provider_id: str, item_id: str, ep: int) -> dict[str,
         "is_local": False,
         "stream_url": f"/api/engines/happy_capy/stream?token={tok}",
     }
+    with _PLAY_CACHE_LOCK:
+        _PLAY_CACHE[cache_key] = (now, res)
+        _PLAY_CACHE.move_to_end(cache_key)
+        while len(_PLAY_CACHE) > _PLAY_CACHE_MAX:
+            _PLAY_CACHE.popitem(last=False)
+    return dict(res)
 
 
 def _rewrite_m3u8(content: str, base_url: str, headers: dict[str, str], use_proxy: bool) -> str:

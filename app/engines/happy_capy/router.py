@@ -55,7 +55,7 @@ class SearchRequest(BaseModel):
 
 def _search_norm(text: str) -> str:
     import re
-    return re.sub(r"[\s·\-_:：,，.。!！?？\(\)（）\[\]【】'\"“”‘’/\\|]+", "", str(text or "")).lower()
+    return re.sub(r"[\s·\-_:：,，.。!！?？\(\)（）\[\]【】《》〈〉~～+＋'\"“”‘’/\\|]+", "", str(text or "")).lower()
 
 
 def _search_relevance_score(keyword: str, title: str) -> int:
@@ -79,16 +79,19 @@ def _search_relevance_score(keyword: str, title: str) -> int:
 
     # 连续子串完整包含
     if kn in tn or (len(kb) >= 2 and kb in tb):
-        return 90 if len(kn) >= 2 else 60
+        return 92 if len(kn) >= 2 else 60
+    # 反向完整包含（例如用户搜了带副标题的完整长标题，而上游标题是简洁主标题）
+    if len(tb) >= 2 and tb in kb:
+        return 90
 
-    # 多词（空格分隔）命中度
+    # 多词（空格分隔）命中度：全部词命中时达到「仅完整匹配」门槛(>=90)
     parts = [_search_norm(p) for p in kw_raw.split() if _search_norm(p)]
     if len(parts) >= 2:
         hit_cnt = sum(1 for p in parts if p in tn)
         if hit_cnt == len(parts):
-            return 85
+            return 92
         if hit_cnt > 0:
-            return int(40 + 35 * (hit_cnt / len(parts)))
+            return int(40 + 38 * (hit_cnt / len(parts)))
 
     # 较长关键词（>=4字）：用 2-gram 重合率衡量，过滤孤立单字或单个2字撞车（如“一品布衣”命中“一品官”）
     if len(kn) >= 4:
@@ -97,11 +100,13 @@ def _search_relevance_score(keyword: str, title: str) -> int:
         if hit_bg < 2:
             return 0
         ratio = hit_bg / len(k_bg)
+        if ratio >= 0.85:
+            return int(88 + 6 * ratio)
         if ratio >= 0.7:
             return int(72 + 12 * ratio)
         return int(48 + 20 * ratio)
 
-    # 2~3 字短词：完整包含已在上方返回 90；允许 3 字词命中连续 2 字
+    # 2~3 字短词：完整包含已在上方返回 92；允许 3 字词命中连续 2 字
     if len(kn) == 3:
         if kn[:2] in tn or kn[1:] in tn:
             return 45
@@ -1132,6 +1137,28 @@ async def api_clear_search_snapshots() -> dict[str, Any]:
     return {"ok": True, "deleted": deleted}
 
 
+def _extract_upstream_err(exc: Exception) -> str:
+    """从 httpx.HTTPStatusError 中提取上游可读错误原因，避免透传冗长的默认 URL/MDN 文案。"""
+    resp = getattr(exc, "response", None)
+    if resp is not None:
+        code = getattr(resp, "status_code", "")
+        detail = ""
+        try:
+            data = resp.json()
+            if isinstance(data, dict):
+                detail = str(data.get("detail") or data.get("error") or data.get("message") or "").strip()
+        except Exception:
+            try:
+                detail = str(resp.text or "").strip()[:180]
+            except Exception:
+                detail = ""
+        if detail:
+            return f"上游源异常 ({code})：{detail}"
+        if code:
+            return f"上游源异常 (HTTP {code})"
+    return str(exc)
+
+
 @router.get("/episodes")
 async def get_item_episodes(
     provider_id: str = Query(...),
@@ -1140,8 +1167,10 @@ async def get_item_episodes(
 ) -> dict[str, Any]:
     try:
         return await hc_player.list_episodes(provider_id, item_id, force=force)
+    except HTTPException:
+        raise
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"获取选集失败: {exc}") from exc
+        raise HTTPException(status_code=502, detail=_extract_upstream_err(exc)) from exc
 
 
 @router.get("/play_url")
@@ -1155,7 +1184,7 @@ async def get_episode_play_url(
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"解析播放地址失败: {exc}") from exc
+        raise HTTPException(status_code=502, detail=_extract_upstream_err(exc)) from exc
 
 
 @router.get("/stream")

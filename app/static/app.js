@@ -1239,6 +1239,81 @@ function hcCleanSearchTitle(raw) {
   return s || String(raw || "").trim();
 }
 
+function hcSetSearchRunningBtns(running, paused = false) {
+  const pBtn = $("hcSearchPauseBtn");
+  const sBtn = $("hcSearchStopBtn");
+  if (pBtn) {
+    pBtn.classList.toggle("hidden", !running);
+    pBtn.textContent = paused ? "继续" : "暂停";
+    pBtn.title = paused ? "继续接收并展示搜索结果" : "暂停接收搜索结果";
+  }
+  if (sBtn) sBtn.classList.toggle("hidden", !running);
+}
+
+function hcWaitSearchResume() {
+  if (!state.hc.searchPaused) return Promise.resolve();
+  return new Promise((resolve) => {
+    const prev = state.hc.searchPauseResolver;
+    state.hc.searchPauseResolver = () => {
+      if (prev) prev();
+      resolve();
+    };
+  });
+}
+
+function hcResumeSearchWaiter() {
+  state.hc.searchPaused = false;
+  const r = state.hc.searchPauseResolver;
+  state.hc.searchPauseResolver = null;
+  if (r) r();
+}
+
+function hcTogglePauseSearch() {
+  if (!state.hc.searchRunning) return;
+  if (state.hc.searchPaused) {
+    hcResumeSearchWaiter();
+    hcSetSearchRunningBtns(true, false);
+    const progEl = $("hcSearchProgText");
+    if (progEl) {
+      const base = String(progEl.dataset.baseText || progEl.textContent || "").replace(/\s*·\s*已暂停$/, "");
+      progEl.dataset.baseText = base;
+      progEl.textContent = base;
+    }
+    toast("已继续搜索");
+  } else {
+    state.hc.searchPaused = true;
+    hcSetSearchRunningBtns(true, true);
+    const progEl = $("hcSearchProgText");
+    if (progEl) {
+      const base = String(progEl.dataset.baseText || progEl.textContent || "").replace(/\s*·\s*已暂停$/, "");
+      progEl.dataset.baseText = base;
+      progEl.textContent = `${base} · 已暂停`;
+    }
+    toast("已暂停搜索，点击「继续」恢复");
+  }
+}
+
+function hcStopSearch() {
+  if (!state.hc.searchRunning && !state.hc.abort) return;
+  state.hc.searchStoppedByUser = true;
+  hcResumeSearchWaiter();
+  if (state.hc.abort) state.hc.abort.abort();
+}
+
+function hcCopyTitleToSearch(rawTitle) {
+  const kw = hcCleanSearchTitle(rawTitle);
+  if (!kw) return toast("无法提取标题");
+  const kwEl = $("hcSearchKw");
+  if (kwEl) {
+    kwEl.value = kw;
+    if (typeof kwEl.scrollIntoView === "function") {
+      kwEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    kwEl.focus();
+  }
+  toast(`已将标题填入搜索栏：${kw}`);
+}
+
 function hcQuickSearchTitle(rawTitle) {
   const kw = hcCleanSearchTitle(rawTitle);
   if (!kw) return toast("无法提取搜索关键词");
@@ -1286,8 +1361,17 @@ async function hcSearch(overrideMode, forceLive = false) {
   }
   const rb = $("hcResearchBtn");
   if (rb) rb.classList.add("hidden");
-  if (state.hc.abort) state.hc.abort.abort();
-  state.hc.abort = new AbortController();
+  if (state.hc.abort) {
+    hcResumeSearchWaiter();
+    state.hc.abort.abort();
+  }
+  const myAbort = new AbortController();
+  state.hc.abort = myAbort;
+  state.hc.searchRunning = true;
+  state.hc.searchPaused = false;
+  state.hc.searchPauseResolver = null;
+  state.hc.searchStoppedByUser = false;
+  hcSetSearchRunningBtns(true, false);
   state.hc.items = []; state.hc.searchRawItems = []; state.hc.searchFilteredLow = 0; state.hc.searchMode = true;
   state.hc.selected.clear();
   $("hcGrid").innerHTML = "";
@@ -1304,28 +1388,35 @@ async function hcSearch(overrideMode, forceLive = false) {
     };
   }
   state.hc.lastSearchMinScore = minScore;
-  let found = 0, errs = 0, filteredLow = 0, totalProvs = 0;
+  let found = 0, errs = 0, filteredLow = 0, totalProvs = 0, doneProvs = 0;
   try {
     const resp = await fetch(`${HC_API}/search/stream`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ keyword: kw, scope, provider_ids: pids, page: 1, min_score: minScore }),
-      signal: state.hc.abort.signal,
+      signal: myAbort.signal,
     });
     const reader = resp.body.getReader();
     const dec = new TextDecoder();
     let buf = "", lastRenderTs = 0, lastSaveTs = 0;
     while (true) {
+      if (state.hc.searchPaused) await hcWaitSearchResume();
+      if (myAbort.signal.aborted) break;
       const { value, done } = await reader.read();
       if (done) break;
       buf += dec.decode(value, { stream: true });
       const lines = buf.split("\n"); buf = lines.pop() || "";
       for (const l of lines) {
         if (!l.trim()) continue;
+        if (state.hc.searchPaused) await hcWaitSearchResume();
+        if (myAbort.signal.aborted) break;
         const m = JSON.parse(l);
         if (m.type === "start") {
           totalProvs = m.total || 0;
-          $("hcSearchProgText").textContent = `并发搜索 ${m.total} 个组件...`;
+          const startTxt = `并发搜索 ${m.total} 个组件...`;
+          $("hcSearchProgText").dataset.baseText = startTxt;
+          $("hcSearchProgText").textContent = startTxt;
         } else if (m.type === "result") {
+          doneProvs = Number(m.done || doneProvs);
           if (m.error) errs += 1;
           if (m.filtered_low_rel) filteredLow += Number(m.filtered_low_rel) || 0;
           if (m.items && m.items.length) {
@@ -1341,12 +1432,16 @@ async function hcSearch(overrideMode, forceLive = false) {
           }
           $("hcSearchProgFill").style.width = `${Math.round((m.done / Math.max(1, m.total)) * 100)}%`;
           const fNote = filteredLow ? ` · 已过滤低相关 ${filteredLow} 条` : "";
-          $("hcSearchProgText").textContent = `进度 ${m.done}/${m.total} · 命中 ${found} 条${fNote}` + (errs ? ` · 超时/异常 ${errs}` : "");
+          const progTxt = `进度 ${m.done}/${m.total} · 命中 ${found} 条${fNote}` + (errs ? ` · 超时/异常 ${errs}` : "");
+          $("hcSearchProgText").dataset.baseText = progTxt;
+          $("hcSearchProgText").textContent = state.hc.searchPaused ? `${progTxt} · 已暂停` : progTxt;
         } else if (m.type === "done") {
-          hcApplySearchView();
           const fNote = filteredLow ? `（已过滤低相关 ${filteredLow} 条）` : "";
           const doneText = `搜索完成（${m.total} 个组件），命中 ${found} 条${fNote}`;
+          $("hcSearchProgText").dataset.baseText = doneText;
           $("hcSearchProgText").textContent = doneText;
+          hcApplySearchView();
+          if (rb) { rb.classList.remove("hidden"); rb.onclick = () => hcSearch(null, true); }
           if (found > 0) {
             hcSaveSearchSnapshot({ keyword: kw, scope, provider_ids: pids, mode: filterEl ? filterEl.value : mode, min_score: minScore, found, filtered_low: filteredLow, total_provs: m.total, errs, status_text: doneText });
           } else {
@@ -1356,8 +1451,31 @@ async function hcSearch(overrideMode, forceLive = false) {
         }
       }
     }
+    if (state.hc.searchStoppedByUser && state.hc.abort === myAbort) {
+      const stopTxt = `已停止（进度 ${doneProvs}/${totalProvs || "?"} · 已保留 ${found} 条）`;
+      $("hcSearchProgText").dataset.baseText = stopTxt;
+      $("hcSearchProgText").textContent = stopTxt;
+      hcApplySearchView();
+      if (rb) { rb.classList.remove("hidden"); rb.onclick = () => hcSearch(null, true); }
+      if (found > 0) {
+        hcSaveSearchSnapshot({ keyword: kw, scope, provider_ids: pids, mode: filterEl ? filterEl.value : mode, min_score: minScore, found, filtered_low: filteredLow, total_provs: totalProvs, errs, status_text: stopTxt });
+      }
+      toast("已停止搜索，保留已找到的结果");
+    }
   } catch (e) {
-    if (e.name !== "AbortError") {
+    if (e.name === "AbortError") {
+      if (state.hc.searchStoppedByUser && state.hc.abort === myAbort) {
+        const stopTxt = `已停止（进度 ${doneProvs}/${totalProvs || "?"} · 已保留 ${found} 条）`;
+        $("hcSearchProgText").dataset.baseText = stopTxt;
+        $("hcSearchProgText").textContent = stopTxt;
+        hcApplySearchView();
+        if (rb) { rb.classList.remove("hidden"); rb.onclick = () => hcSearch(null, true); }
+        if (found > 0) {
+          hcSaveSearchSnapshot({ keyword: kw, scope, provider_ids: pids, mode: filterEl ? filterEl.value : mode, min_score: minScore, found, filtered_low: filteredLow, total_provs: totalProvs, errs, status_text: stopTxt });
+        }
+        toast("已停止搜索，保留已找到的结果");
+      }
+    } else {
       if (state.hc.searchRawItems && state.hc.searchRawItems.length) {
         const msg = `连接中断（已保留已搜到的 ${state.hc.searchRawItems.length} 条结果）`;
         $("hcSearchProgText").textContent = msg;
@@ -1366,6 +1484,13 @@ async function hcSearch(overrideMode, forceLive = false) {
       } else {
         $("hcSearchProgText").textContent = `搜索失败: ${e.message}`;
       }
+    }
+  } finally {
+    if (state.hc.abort === myAbort) {
+      state.hc.searchRunning = false;
+      state.hc.searchPaused = false;
+      state.hc.searchPauseResolver = null;
+      hcSetSearchRunningBtns(false);
     }
   }
 }
@@ -2335,6 +2460,8 @@ function bindEvents() {
       }
     };
   }
+  if ($("hcSearchPauseBtn")) $("hcSearchPauseBtn").onclick = hcTogglePauseSearch;
+  if ($("hcSearchStopBtn")) $("hcSearchStopBtn").onclick = hcStopSearch;
   $("hcSearchBtn").onclick = () => hcSearch();
   if ($("hcSearchRelDefault")) {
     $("hcSearchRelDefault").value = hcGetDefaultRelMode();
@@ -4180,7 +4307,699 @@ async function _hcpToggleRotate() {
   }
 }
 
+const _HCP_SPEED_KEY = "md_hcp_speed_v1";
+const _HCP_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
+
+function _hcpShowHud(msg) {
+  const el = $("hcpHud");
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(hcpState.hudTimer);
+  hcpState.hudTimer = setTimeout(() => el.classList.add("hidden"), 1100);
+}
+
+function _hcpGetSavedSpeed() {
+  try {
+    const val = Number(localStorage.getItem(_HCP_SPEED_KEY) || "1");
+    if (_HCP_SPEEDS.includes(val)) return val;
+  } catch {}
+  return 1;
+}
+
+function _hcpSetSpeed(rate, persist = true) {
+  const r = _HCP_SPEEDS.includes(Number(rate)) ? Number(rate) : 1;
+  const v = $("hcpVideo");
+  if (v) v.playbackRate = r;
+  if ($("hcpSpeedSel")) $("hcpSpeedSel").value = String(r);
+  if (persist) {
+    try { localStorage.setItem(_HCP_SPEED_KEY, String(r)); } catch {}
+  }
+  _hcpShowHud(`倍速 ${r.toFixed(r % 1 === 0 ? 1 : 2).replace(/0$/, "")}x`);
+}
+
+function _hcpFmtClock(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
+
+function _hcpFmtCache(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  if (s <= 0) return "--";
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}m${String(r).padStart(2, "0")}s`;
+}
+
+function _hcpShowOsc() {
+  const wrap = $("hcpVideoWrap");
+  if (!wrap) return;
+  wrap.classList.add("hcp-osc-visible");
+  clearTimeout(hcpState.oscTimer);
+  const v = $("hcpVideo");
+  const menuOpen = $("hcpMpvMenu") && !$("hcpMpvMenu").classList.contains("hidden");
+  if (v && !v.paused && !menuOpen) {
+    hcpState.oscTimer = setTimeout(() => wrap.classList.remove("hcp-osc-visible"), 2400);
+  }
+}
+
+function _hcpUpdateOsc() {
+  const v = $("hcpVideo");
+  if (!v) return;
+  const playBtn = $("hcpPlayBtn");
+  if (playBtn) playBtn.textContent = v.paused ? "▶" : "❚❚";
+  const cur = Number(v.currentTime || 0);
+  const dur = Number.isFinite(v.duration) ? v.duration : 0;
+  if ($("hcpCurTime")) $("hcpCurTime").textContent = _hcpFmtClock(cur);
+  if ($("hcpRemTime")) $("hcpRemTime").textContent = dur > 0 ? `-${_hcpFmtClock(Math.max(0, dur - cur))}` : "-00:00:00";
+  const pct = dur > 0 ? Math.min(100, Math.max(0, (cur / dur) * 100)) : 0;
+  if ($("hcpSeekFill")) $("hcpSeekFill").style.width = `${pct.toFixed(2)}%`;
+  if ($("hcpSeekKnob")) $("hcpSeekKnob").style.left = `${pct.toFixed(2)}%`;
+  let bufAhead = 0;
+  let bufEnd = 0;
+  try {
+    for (let i = 0; i < v.buffered.length; i++) {
+      const bs = v.buffered.start(i);
+      const be = v.buffered.end(i);
+      if (be > bufEnd) bufEnd = be;
+      if (cur >= bs - 0.5 && cur <= be + 0.5) {
+        bufAhead = Math.max(bufAhead, be - cur);
+      }
+    }
+  } catch {}
+  const bufPct = dur > 0 ? Math.min(100, Math.max(0, (bufEnd / dur) * 100)) : 0;
+  if ($("hcpSeekBuf")) $("hcpSeekBuf").style.width = `${bufPct.toFixed(2)}%`;
+  if ($("hcpCacheStat")) $("hcpCacheStat").textContent = `Cache: ${_hcpFmtCache(bufAhead)}`;
+  if ($("hcpVolSlider") && document.activeElement !== $("hcpVolSlider")) {
+    $("hcpVolSlider").value = String(v.muted ? 0 : v.volume);
+  }
+}
+
+function _hcpSyncOscTitle() {
+  const item = hcpState.item;
+  const eps = hcpState.episodes || [];
+  const ep = eps[hcpState.curEpIdx];
+  const fullTitle = item ? (item.title || "在线播放") : "在线播放";
+  const tEl = $("hcpTitle");
+  if (tEl) {
+    tEl.textContent = fullTitle;
+    tEl.title = fullTitle;
+  }
+  const oscEl = $("hcpOscTitle");
+  if (oscEl) {
+    const idxPart = eps.length ? `[${hcpState.curEpIdx + 1}/${eps.length}] ` : "";
+    const epPart = ep ? ` | ${ep.title || ep.short_label || `第 ${ep.episode_number || hcpState.curEpIdx + 1} 集`}` : "";
+    const txt = `${idxPart}${fullTitle}${epPart}`;
+    oscEl.textContent = txt;
+    oscEl.title = txt;
+  }
+}
+
+function _hcpCloseMenu() {
+  const m = $("hcpMpvMenu");
+  if (m) m.classList.add("hidden");
+  _hcpShowOsc();
+}
+
+function _hcpToggleMenu() {
+  const m = $("hcpMpvMenu");
+  if (!m) return;
+  const willOpen = m.classList.contains("hidden");
+  if (willOpen) {
+    const ip = $("hcpInfoPanel");
+    if (ip) ip.classList.add("hidden");
+    m.classList.remove("hidden");
+    const an = $("hcpAutoNext");
+    if ($("hcpMenuAutoNextTxt")) $("hcpMenuAutoNextTxt").textContent = `自动连播：${an && an.checked ? "开" : "关"}`;
+    const fl = $("hcpMenuFilter");
+    if (fl) {
+      fl.value = "";
+      document.querySelectorAll("#hcpMenuList .hcp-menu-item").forEach((b) => { b.style.display = ""; });
+      setTimeout(() => fl.focus(), 20);
+    }
+    _hcpShowOsc();
+  } else {
+    _hcpCloseMenu();
+  }
+}
+
+const _HCP_DRAWER_KEY = "md_hcp_drawer_open_v1";
+
+function _hcpIsDrawerSavedOpen() {
+  try { return localStorage.getItem(_HCP_DRAWER_KEY) === "1"; } catch { return false; }
+}
+
+function _hcpSetDrawerOpen(open, save = true) {
+  const d = $("hcpDrawer");
+  const btn = $("hcpOscListBtn");
+  if (d) d.classList.toggle("hidden", !open);
+  if (btn) btn.classList.toggle("active", Boolean(open));
+  if (save) {
+    try { localStorage.setItem(_HCP_DRAWER_KEY, open ? "1" : "0"); } catch {}
+  }
+  if (open) _hcpRenderEpisodes();
+}
+
+function _hcpToggleDrawer() {
+  const d = $("hcpDrawer");
+  if (!d) return;
+  _hcpSetDrawerOpen(d.classList.contains("hidden"), true);
+}
+
+function _hcpOpenInfoPanel(title, html) {
+  _hcpCloseMenu();
+  const p = $("hcpInfoPanel");
+  const t = $("hcpInfoTitle");
+  const b = $("hcpInfoBody");
+  if (!p || !t || !b) return;
+  t.textContent = title;
+  b.innerHTML = html;
+  p.classList.remove("hidden");
+}
+
+function _hcpShowStatsPanel() {
+  const v = $("hcpVideo");
+  const item = hcpState.item || {};
+  const eps = hcpState.episodes || [];
+  const ep = eps[hcpState.curEpIdx] || {};
+  const resTxt = (v && v.videoWidth) ? `${v.videoWidth} × ${v.videoHeight}` : "未就绪";
+  const curTxt = v ? _hcpFmtClock(v.currentTime) : "00:00:00";
+  const durTxt = (v && Number.isFinite(v.duration)) ? _hcpFmtClock(v.duration) : "--";
+  const rateTxt = v ? `${v.playbackRate}x` : "1x";
+  const volTxt = v ? `${v.muted ? "静音" : Math.round(v.volume * 100) + "%"}` : "--";
+  const rows = [
+    ["剧名", item.title || "--"],
+    ["来源", item.provider_title || item.provider_id || "--"],
+    ["当前集", eps.length ? `${hcpState.curEpIdx + 1} / ${eps.length}（${ep.title || ep.short_label || ""}）` : "--"],
+    ["分辨率", resTxt],
+    ["进度", `${curTxt} / ${durTxt}`],
+    ["倍速 / 音量", `${rateTxt} / ${volTxt}`],
+    ["缓存", ($("hcpCacheStat") && $("hcpCacheStat").textContent.replace("Cache: ", "")) || "--"],
+  ];
+  const html = rows.map(([k, val]) => `<div class="hcp-info-row"><span class="muted">${esc(k)}</span><span style="text-align:right;word-break:break-all">${esc(String(val))}</span></div>`).join("");
+  _hcpOpenInfoPanel("媒体信息 / 统计 (I)", html);
+}
+
+const _HCP_CTRL_PREFS_KEY = "md_hcp_ctrl_prefs_v1";
+
+function _hcpGetCtrlPrefs() {
+  const def = { seekStep: 10, seekShiftStep: 30, volMode: "fixed", volFixed: 5, volPct: 20 };
+  try {
+    const raw = JSON.parse(localStorage.getItem(_HCP_CTRL_PREFS_KEY) || "{}");
+    if (!raw || typeof raw !== "object") return def;
+    const seekStep = Math.max(1, Math.min(300, Math.round(Number(raw.seekStep) || def.seekStep)));
+    const seekShiftStep = Math.max(1, Math.min(600, Math.round(Number(raw.seekShiftStep) || def.seekShiftStep)));
+    const volMode = raw.volMode === "pct" ? "pct" : "fixed";
+    const volFixed = Math.max(1, Math.min(50, Math.round(Number(raw.volFixed) || def.volFixed)));
+    const volPct = Math.max(1, Math.min(100, Math.round(Number(raw.volPct) || def.volPct)));
+    return { seekStep, seekShiftStep, volMode, volFixed, volPct };
+  } catch {
+    return def;
+  }
+}
+
+function _hcpSaveCtrlPrefs(next) {
+  const cur = _hcpGetCtrlPrefs();
+  const merged = {
+    seekStep: Math.max(1, Math.min(300, Math.round(Number(next.seekStep ?? cur.seekStep) || 10))),
+    seekShiftStep: Math.max(1, Math.min(600, Math.round(Number(next.seekShiftStep ?? cur.seekShiftStep) || 30))),
+    volMode: next.volMode === "pct" ? "pct" : (next.volMode === "fixed" ? "fixed" : cur.volMode),
+    volFixed: Math.max(1, Math.min(50, Math.round(Number(next.volFixed ?? cur.volFixed) || 5))),
+    volPct: Math.max(1, Math.min(100, Math.round(Number(next.volPct ?? cur.volPct) || 20))),
+  };
+  try { localStorage.setItem(_HCP_CTRL_PREFS_KEY, JSON.stringify(merged)); } catch {}
+  _hcpApplyCtrlPrefTooltips();
+  return merged;
+}
+
+function _hcpApplyCtrlPrefTooltips() {
+  const p = _hcpGetCtrlPrefs();
+  if ($("hcpBackBtn")) $("hcpBackBtn").title = `快退 ${p.seekStep} 秒（←）`;
+  if ($("hcpFwdBtn")) $("hcpFwdBtn").title = `快进 ${p.seekStep} 秒（→）`;
+}
+
+function _hcpAdjustVolume(dir) {
+  const vv = $("hcpVideo");
+  if (!vv) return;
+  const p = _hcpGetCtrlPrefs();
+  let nextVol = vv.volume;
+  if (dir > 0) vv.muted = false;
+  if (p.volMode === "pct") {
+    const ratio = p.volPct / 100;
+    if (dir > 0) {
+      nextVol = vv.volume <= 0.01 ? Math.max(0.05, ratio * 0.25) : vv.volume * (1 + ratio);
+    } else {
+      nextVol = vv.volume * (1 - ratio);
+      if (nextVol < 0.005) nextVol = 0;
+    }
+  } else {
+    const delta = (p.volFixed / 100) * (dir > 0 ? 1 : -1);
+    nextVol = vv.volume + delta;
+  }
+  vv.volume = Math.max(0, Math.min(1, Math.round(nextVol * 100) / 100));
+  _hcpSyncMuteBtn();
+  _hcpUpdateOsc();
+  _hcpShowHud(`音量 ${Math.round(vv.volume * 100)}%`);
+}
+
+function _hcpShowPrefsPanel() {
+  const p = _hcpGetCtrlPrefs();
+  const html = `
+    <div style="display:flex;flex-direction:column;gap:10px;font-size:12.5px;">
+      <label class="hcp-info-row" style="align-items:center;">
+        <span>快退/快进步进（← / →）</span>
+        <span><input id="hcpPrefSeek" type="number" min="1" max="300" value="${p.seekStep}" style="width:68px;padding:3px 6px;text-align:right;"> 秒</span>
+      </label>
+      <label class="hcp-info-row" style="align-items:center;">
+        <span>大步进（Shift + ← / →）</span>
+        <span><input id="hcpPrefSeekShift" type="number" min="1" max="600" value="${p.seekShiftStep}" style="width:68px;padding:3px 6px;text-align:right;"> 秒</span>
+      </label>
+      <label class="hcp-info-row" style="align-items:center;">
+        <span>音量调节模式</span>
+        <select id="hcpPrefVolMode" style="padding:3px 6px;">
+          <option value="fixed" ${p.volMode === "fixed" ? "selected" : ""}>固定值（加减）</option>
+          <option value="pct" ${p.volMode === "pct" ? "selected" : ""}>按百分比（增减）</option>
+        </select>
+      </label>
+      <label class="hcp-info-row" style="align-items:center;">
+        <span>固定音量步进</span>
+        <span><input id="hcpPrefVolFixed" type="number" min="1" max="50" value="${p.volFixed}" style="width:68px;padding:3px 6px;text-align:right;"> %</span>
+      </label>
+      <label class="hcp-info-row" style="align-items:center;">
+        <span>百分比增减幅度</span>
+        <span><input id="hcpPrefVolPct" type="number" min="1" max="100" value="${p.volPct}" style="width:68px;padding:3px 6px;text-align:right;"> %</span>
+      </label>
+      <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:4px;">
+        <button type="button" id="hcpPrefResetBtn" class="btn btn-ghost btn-sm">恢复默认</button>
+        <button type="button" id="hcpPrefSaveBtn" class="btn btn-primary btn-sm">保存设置</button>
+      </div>
+    </div>`;
+  _hcpOpenInfoPanel("步进与音量设置", html);
+  if ($("hcpPrefSaveBtn")) {
+    $("hcpPrefSaveBtn").onclick = () => {
+      const saved = _hcpSaveCtrlPrefs({
+        seekStep: $("hcpPrefSeek").value,
+        seekShiftStep: $("hcpPrefSeekShift").value,
+        volMode: $("hcpPrefVolMode").value,
+        volFixed: $("hcpPrefVolFixed").value,
+        volPct: $("hcpPrefVolPct").value,
+      });
+      toast(`已保存：←/→ ${saved.seekStep}s，Shift ${saved.seekShiftStep}s，音量 ${saved.volMode === "pct" ? `±${saved.volPct}%比例` : `±${saved.volFixed}%固定`}`);
+      const ip = $("hcpInfoPanel");
+      if (ip) ip.classList.add("hidden");
+    };
+  }
+  if ($("hcpPrefResetBtn")) {
+    $("hcpPrefResetBtn").onclick = () => {
+      _hcpSaveCtrlPrefs({ seekStep: 10, seekShiftStep: 30, volMode: "fixed", volFixed: 5, volPct: 20 });
+      toast("已恢复默认步进与音量设置");
+      _hcpShowPrefsPanel();
+    };
+  }
+}
+
+function _hcpShowKeysPanel() {
+  const p = _hcpGetCtrlPrefs();
+  const volDesc = p.volMode === "pct" ? `音量按 ±${p.volPct}% 比例增减` : `音量 +${p.volFixed}% / -${p.volFixed}%`;
+  const keys = [
+    ["Space / K", "播放 / 暂停"],
+    ["← / →", `快退 / 快进 ${p.seekStep} 秒`],
+    ["Shift + ← / →", `快退 / 快进 ${p.seekShiftStep} 秒`],
+    ["< / >", "上一集 / 下一集"],
+    ["↑ / ↓", volDesc],
+    ["M", "静音 / 取消静音"],
+    ["[ / ]", "减速 / 加速倍速"],
+    ["R / Backspace", "重置 1.0x 倍速"],
+    ["F / 双击画面", "全屏 / 退出全屏"],
+    ["P", "独立小窗（拖出浏览器）"],
+    ["L", "展开 / 收起播放列表"],
+    ["I", "媒体信息 / 统计"],
+    ["S", "截图保存 PNG"],
+    ["? / H", "打开本快捷键说明"],
+    ["Esc", "关闭菜单 / 面板 / 播放器"],
+  ];
+  const html = keys.map(([k, desc]) => `<div class="hcp-info-row"><kbd style="background:rgba(255,255,255,.12);padding:1px 6px;border-radius:4px;font-family:ui-monospace,monospace">${esc(k)}</kbd><span>${esc(desc)}</span></div>`).join("");
+  _hcpOpenInfoPanel("快捷键说明 (mpv 风格)", html);
+}
+
+function _hcpShowHistoryPanel() {
+  const hist = _hcpReadWatchHistory() || {};
+  const list = Object.entries(hist)
+    .map(([key, rec]) => ({ key, ...rec }))
+    .sort((a, b) => Number(b.updated_at || 0) - Number(a.updated_at || 0))
+    .slice(0, 15);
+  if (!list.length) {
+    _hcpOpenInfoPanel("播放历史", `<div class="muted" style="padding:10px 0">暂无观看历史记录</div>`);
+    return;
+  }
+  const html = list.map((r) => {
+    const [pid, iid] = String(r.key || "").split("|");
+    const ep = Number(r.ep_idx || 0) + 1;
+    const t = _hcpFmtSec(r.time_sec || 0);
+    return `<button type="button" class="hcp-hist-item" data-hp-pid="${esc(pid || "")}" data-hp-iid="${esc(iid || "")}" data-hp-title="${esc(r.title || "")}"><span>${esc(r.title || iid || "未知剧集")}</span><span class="muted">第${ep}集 ${t}</span></button>`;
+  }).join("");
+  _hcpOpenInfoPanel("播放历史", html);
+  document.querySelectorAll("#hcpInfoBody [data-hp-pid]").forEach((btn) => {
+    btn.onclick = () => {
+      const p = $("hcpInfoPanel");
+      if (p) p.classList.add("hidden");
+      hcOpenPlayerModal({
+        provider_id: btn.dataset.hpPid,
+        provider_title: btn.dataset.hpPid,
+        item_id: btn.dataset.hpIid,
+        title: btn.dataset.hpTitle || "历史记录",
+      });
+    };
+  });
+}
+
+function _hcpBindOscAndMenu() {
+  if (hcpState.oscBound) return;
+  hcpState.oscBound = true;
+  const wrap = $("hcpVideoWrap");
+  const v = $("hcpVideo");
+  if (wrap) {
+    wrap.addEventListener("mousemove", _hcpShowOsc);
+    wrap.addEventListener("mouseleave", () => {
+      const menuOpen = $("hcpMpvMenu") && !$("hcpMpvMenu").classList.contains("hidden");
+      if (v && !v.paused && !menuOpen) wrap.classList.remove("hcp-osc-visible");
+    });
+  }
+  if (v) {
+    v.addEventListener("click", (e) => {
+      const menu = $("hcpMpvMenu");
+      if (menu && !menu.classList.contains("hidden")) { _hcpCloseMenu(); return; }
+      if (v.paused) { v.play().catch(() => {}); _hcpShowHud("继续播放"); }
+      else { v.pause(); _hcpShowHud("已暂停"); }
+      _hcpShowOsc();
+      e.stopPropagation();
+    });
+    v.addEventListener("dblclick", (e) => { e.stopPropagation(); _hcpToggleFullscreen(); });
+    ["timeupdate", "progress", "loadedmetadata", "play", "pause", "volumechange", "ratechange", "waiting", "canplay"].forEach((evName) => {
+      v.addEventListener(evName, () => {
+        _hcpUpdateOsc();
+        if (evName === "play" || evName === "pause") _hcpShowOsc();
+      });
+    });
+  }
+  if ($("hcpPlayBtn")) {
+    $("hcpPlayBtn").onclick = () => {
+      if (!v) return;
+      if (v.paused) v.play().catch(() => {});
+      else v.pause();
+    };
+  }
+  if ($("hcpBackBtn")) $("hcpBackBtn").onclick = () => _hcpSeekBy(-_hcpGetCtrlPrefs().seekStep);
+  if ($("hcpFwdBtn")) $("hcpFwdBtn").onclick = () => _hcpSeekBy(_hcpGetCtrlPrefs().seekStep);
+  _hcpApplyCtrlPrefTooltips();
+  if ($("hcpOscListBtn")) $("hcpOscListBtn").onclick = (e) => { e.stopPropagation(); _hcpToggleDrawer(); };
+  if ($("hcpOscRotateBtn")) $("hcpOscRotateBtn").onclick = (e) => { e.stopPropagation(); _hcpToggleRotate(); };
+  if ($("hcpVolSlider")) {
+    $("hcpVolSlider").oninput = () => {
+      if (!v) return;
+      const val = Number($("hcpVolSlider").value);
+      v.muted = val === 0;
+      v.volume = val;
+      _hcpSyncMuteBtn();
+    };
+  }
+  // 进度条点击/拖动 seek
+  const sw = $("hcpSeekWrap");
+  if (sw && v) {
+    let seeking = false;
+    const seekAt = (clientX) => {
+      if (!Number.isFinite(v.duration) || v.duration <= 0) return;
+      const rect = sw.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+      v.currentTime = ratio * v.duration;
+      _hcpUpdateOsc();
+    };
+    sw.addEventListener("pointerdown", (e) => {
+      seeking = true;
+      seekAt(e.clientX);
+      try { sw.setPointerCapture(e.pointerId); } catch {}
+      e.stopPropagation();
+    });
+    sw.addEventListener("pointermove", (e) => { if (seeking) seekAt(e.clientX); });
+    const endSeek = (e) => {
+      if (!seeking) return;
+      seeking = false;
+      try { sw.releasePointerCapture(e.pointerId); } catch {}
+    };
+    sw.addEventListener("pointerup", endSeek);
+    sw.addEventListener("pointercancel", endSeek);
+  }
+  if ($("hcpMenuBtn")) $("hcpMenuBtn").onclick = (e) => { e.stopPropagation(); _hcpToggleMenu(); };
+  if ($("hcpInfoClose")) $("hcpInfoClose").onclick = () => { if ($("hcpInfoPanel")) $("hcpInfoPanel").classList.add("hidden"); };
+  if ($("hcpMenuFilter")) {
+    $("hcpMenuFilter").addEventListener("input", () => {
+      const q = $("hcpMenuFilter").value.trim().toLowerCase();
+      document.querySelectorAll("#hcpMenuList .hcp-menu-item").forEach((b) => {
+        b.style.display = (!q || b.textContent.toLowerCase().includes(q)) ? "" : "none";
+      });
+    });
+  }
+  document.querySelectorAll("#hcpMenuList .hcp-menu-item").forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const act = btn.dataset.act;
+      if (act === "playlist") { _hcpCloseMenu(); _hcpToggleDrawer(); }
+      else if (act === "history") _hcpShowHistoryPanel();
+      else if (act === "keys") _hcpShowKeysPanel();
+      else if (act === "prefs") _hcpShowPrefsPanel();
+      else if (act === "stats") _hcpShowStatsPanel();
+      else if (act === "shot") { _hcpCloseMenu(); _hcpTakeScreenshot(); }
+      else if (act === "rotate") { _hcpCloseMenu(); _hcpToggleRotate(); }
+      else if (act === "autonext") {
+        const cb = $("hcpAutoNext");
+        if (cb) { cb.checked = !cb.checked; _playerSavePrefs({ autoNext: cb.checked }, true); }
+        if ($("hcpMenuAutoNextTxt")) $("hcpMenuAutoNextTxt").textContent = `自动连播：${cb && cb.checked ? "开" : "关"}`;
+        _hcpShowHud(`自动连播：${cb && cb.checked ? "开" : "关"}`);
+      } else if (act === "restart") {
+        _hcpCloseMenu();
+        if (v) { v.currentTime = 0; v.play().catch(() => {}); }
+        _hcpShowHud("已重头播放");
+      } else if (act === "searchsame") {
+        const t = (hcpState.item && hcpState.item.title) || "";
+        _hcpCloseMenu();
+        hcCopyTitleToSearch(t);
+      } else if (act === "m3u") {
+        _hcpCloseMenu();
+        if ($("hcpExportM3uBtn")) $("hcpExportM3uBtn").click();
+      } else if (act === "download") {
+        _hcpCloseMenu();
+        if ($("hcpDlBtn")) $("hcpDlBtn").click();
+      }
+    };
+  });
+}
+
+function _hcpSyncMuteBtn() {
+  const v = $("hcpVideo");
+  const btn = $("hcpMuteBtn");
+  if (!v || !btn) return;
+  btn.textContent = (v.muted || v.volume === 0) ? "🔇" : "🔊";
+}
+
+async function _hcpToggleNativePip() {
+  const v = $("hcpVideo");
+  if (!v) return;
+  if (hcpState.pipWin && !hcpState.pipWin.closed) _hcpClosePip();
+  if (document.pictureInPictureElement) {
+    try { await document.exitPictureInPicture(); } catch {}
+    return;
+  }
+  if (typeof v.requestPictureInPicture === "function") {
+    try {
+      await v.requestPictureInPicture();
+      _hcpShowHud("已弹出原生画中画");
+    } catch (e) {
+      toast(`画中画启动失败: ${e.message || e}`, 3000);
+    }
+  } else {
+    toast("当前浏览器不支持画中画", 2500);
+  }
+}
+
+function _hcpToggleFullscreen() {
+  const wrap = document.querySelector(".hcp-video-wrap");
+  const v = $("hcpVideo");
+  if (document.fullscreenElement) {
+    document.exitFullscreen().catch(() => {});
+  } else if (wrap && wrap.requestFullscreen) {
+    wrap.requestFullscreen().catch(() => { if (v && v.requestFullscreen) v.requestFullscreen().catch(() => {}); });
+  } else if (v && v.requestFullscreen) {
+    v.requestFullscreen().catch(() => {});
+  }
+}
+
+function _hcpTakeScreenshot() {
+  const v = $("hcpVideo");
+  if (!v || !v.videoWidth || !v.videoHeight) return toast("当前没有可截取的画面");
+  try {
+    const c = document.createElement("canvas");
+    c.width = v.videoWidth;
+    c.height = v.videoHeight;
+    c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+    const url = c.toDataURL("image/png");
+    const a = document.createElement("a");
+    const rawName = (($("hcpTitle") && $("hcpTitle").textContent) || "shot").replace(/[\\/:*?"<>|]/g, "_");
+    a.href = url;
+    a.download = `${rawName}_${Math.floor(v.currentTime || 0)}s.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    _hcpShowHud("已保存截图");
+  } catch {
+    toast("当前视频源跨域受限，浏览器禁止直接截图", 3000);
+  }
+}
+
+function _hcpSeekBy(delta) {
+  const v = $("hcpVideo");
+  if (!v || !Number.isFinite(v.duration)) return;
+  v.currentTime = Math.max(0, Math.min(v.duration, (v.currentTime || 0) + delta));
+  _hcpShowHud(delta > 0 ? `快进 +${delta}s` : `快退 ${delta}s`);
+}
+
+function _hcpRestorePipVideo() {
+  const wrap = document.querySelector(".hcp-video-wrap");
+  const v = $("hcpVideo");
+  if (wrap && v && v.parentElement !== wrap) {
+    wrap.insertBefore(v, wrap.firstChild);
+  }
+  const btn = $("hcpPipBtn");
+  if (btn) btn.textContent = "独立小窗";
+}
+
+function _hcpClosePip() {
+  if (hcpState.pipWin && !hcpState.pipWin.closed) {
+    try { hcpState.pipWin.close(); } catch {}
+  }
+  hcpState.pipWin = null;
+  _hcpRestorePipVideo();
+  try {
+    if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
+  } catch {}
+}
+
+async function _hcpTogglePip() {
+  const v = $("hcpVideo");
+  if (!v) return;
+  if (hcpState.pipWin && !hcpState.pipWin.closed) {
+    _hcpClosePip();
+    return;
+  }
+  if (document.pictureInPictureElement) {
+    try { await document.exitPictureInPicture(); } catch {}
+    const btn = $("hcpPipBtn");
+    if (btn) btn.textContent = "独立小窗";
+    return;
+  }
+  // 优先使用 Document Picture-in-Picture（可带上一集/下一集控制条弹出浏览器外）
+  if (window.documentPictureInPicture && typeof window.documentPictureInPicture.requestWindow === "function") {
+    try {
+      const pipWin = await window.documentPictureInPicture.requestWindow({ width: 520, height: 340 });
+      hcpState.pipWin = pipWin;
+      const doc = pipWin.document;
+      doc.title = ($("hcpTitle") && $("hcpTitle").textContent) || "独立小窗播放";
+      const st = doc.createElement("style");
+      st.textContent = "html,body{margin:0;padding:0;width:100%;height:100%;background:#000;color:#e2e8f0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}video{flex:1;width:100%;min-height:0;background:#000;object-fit:contain}.bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;background:#0f172a;border-top:1px solid rgba(148,163,184,.2);font-size:12px}.bar button{background:#1e293b;color:#f1f5f9;border:1px solid rgba(148,163,184,.3);border-radius:6px;padding:3px 10px;cursor:pointer;font-size:12px}.bar button:hover{background:#334155}";
+      doc.head.appendChild(st);
+      doc.body.appendChild(v);
+      const bar = doc.createElement("div");
+      bar.className = "bar";
+      const prevBtn = doc.createElement("button"); prevBtn.textContent = "上一集";
+      prevBtn.onclick = () => { if (hcpState.curEpIdx > 0) _hcpPlayEpisode(hcpState.curEpIdx - 1, 0); };
+      const nextBtn = doc.createElement("button"); nextBtn.textContent = "下一集";
+      nextBtn.onclick = () => { if (hcpState.curEpIdx + 1 < (hcpState.episodes || []).length) _hcpPlayEpisode(hcpState.curEpIdx + 1, 0); };
+      const backBtn = doc.createElement("button"); backBtn.textContent = "回主窗";
+      backBtn.onclick = () => _hcpClosePip();
+      bar.append(prevBtn, nextBtn, backBtn);
+      doc.body.appendChild(bar);
+      pipWin.addEventListener("pagehide", () => {
+        hcpState.pipWin = null;
+        _hcpRestorePipVideo();
+      }, { once: true });
+      const btn = $("hcpPipBtn");
+      if (btn) btn.textContent = "收回主窗";
+      return;
+    } catch { /* 自动降级至原生视频画中画 */ }
+  }
+  if (typeof v.requestPictureInPicture === "function") {
+    try {
+      await v.requestPictureInPicture();
+      const btn = $("hcpPipBtn");
+      if (btn) btn.textContent = "退出小窗";
+      v.addEventListener("leavepictureinpicture", () => {
+        const b = $("hcpPipBtn");
+        if (b) b.textContent = "独立小窗";
+      }, { once: true });
+    } catch (e) {
+      toast(`画中画启动失败: ${e.message || e}`, 3000);
+    }
+  } else {
+    toast("当前浏览器不支持画中画，可使用「外部播放」打开 PotPlayer/VLC", 3500);
+  }
+}
+
+function _hcpResetWindowPos() {
+  const card = $("hcpCard");
+  if (!card) return;
+  card.classList.remove("hcp-dragged");
+  card.style.left = "";
+  card.style.top = "";
+}
+
+function _hcpBindDrag() {
+  if (hcpState.dragBound) return;
+  const head = $("hcpHead");
+  const card = $("hcpCard");
+  if (!head || !card) return;
+  hcpState.dragBound = true;
+  let dragging = false, startX = 0, startY = 0, origL = 0, origT = 0;
+  head.addEventListener("dblclick", (e) => {
+    if (e.target.closest("button,select,input,label")) return;
+    _hcpResetWindowPos();
+  });
+  head.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || e.target.closest("button,select,input,label")) return;
+    const rect = card.getBoundingClientRect();
+    card.classList.add("hcp-dragged");
+    card.style.left = `${rect.left}px`;
+    card.style.top = `${rect.top}px`;
+    dragging = true;
+    startX = e.clientX;
+    startY = e.clientY;
+    origL = rect.left;
+    origT = rect.top;
+    try { head.setPointerCapture(e.pointerId); } catch {}
+    e.preventDefault();
+  });
+  head.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const maxL = Math.max(8, window.innerWidth - 120);
+    const maxT = Math.max(8, window.innerHeight - 60);
+    const nextL = Math.min(maxL, Math.max(8 - (card.offsetWidth - 120), origL + (e.clientX - startX)));
+    const nextT = Math.min(maxT, Math.max(0, origT + (e.clientY - startY)));
+    card.style.left = `${Math.round(nextL)}px`;
+    card.style.top = `${Math.round(nextT)}px`;
+  });
+  const endDrag = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    try { head.releasePointerCapture(e.pointerId); } catch {}
+  };
+  head.addEventListener("pointerup", endDrag);
+  head.addEventListener("pointercancel", endDrag);
+}
+
 function _hcpCloseModal() {
+  _hcpClosePip();
   _hcpExitForceLandscape();
   try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch {}
   try { if (document.fullscreenElement) document.exitFullscreen(); } catch {}
@@ -4257,10 +5076,19 @@ function _hcpRenderEpisodes() {
 async function _hcpFetchPlayInfo(item, epIndex1) {
   const key = `${item.provider_id}|${item.item_id}|${epIndex1}`;
   if (hcpState.prefetch[key]) return hcpState.prefetch[key];
+  if (!hcpState.inflight) hcpState.inflight = {};
+  if (hcpState.inflight[key]) return hcpState.inflight[key];
   const qs = new URLSearchParams({ provider_id: item.provider_id, item_id: item.item_id, ep: String(epIndex1) });
-  const r = await api(`${HC_API}/play_url?${qs.toString()}`);
-  hcpState.prefetch[key] = r;
-  return r;
+  const p = api(`${HC_API}/play_url?${qs.toString()}`).then((r) => {
+    hcpState.prefetch[key] = r;
+    delete hcpState.inflight[key];
+    return r;
+  }).catch((err) => {
+    delete hcpState.inflight[key];
+    throw err;
+  });
+  hcpState.inflight[key] = p;
+  return p;
 }
 
 function _hcpAttachStream(info, resumeSec = 0) {
@@ -4316,6 +5144,9 @@ async function _hcpPlayEpisode(idx0, resumeSec = 0) {
 
   const ep = eps[idx0];
   const epNum1 = ep.index || (idx0 + 1);
+  // 每次渲染选集或切集时同步标题与 OSC 信息
+  _hcpSyncOscTitle();
+  _hcpUpdateOsc();
   const rBtn = $("hcpRestartBtn");
   if (rBtn) rBtn.classList.toggle("hidden", !(resumeSec > 2));
   const locHint = ep.is_local ? " · 本地秒开" : "";
@@ -4352,16 +5183,28 @@ async function _hcpSwitchSeason(sIdx, autoPlay = true, tryResume = false) {
   hcpState.curEpIdx = 0;
   hcpState.rangeIdx = 0;
   $("hcpTitle").textContent = target.title || "在线播放";
+  $("hcpTitle").title = target.title || "在线播放";
   $("hcpSub").textContent = `${target.provider_title || ""} · 正在加载选集...`;
+  _hcpSyncOscTitle();
   _hcpRenderSeasons();
   _hcpRenderEpisodes();
   _hcpSetOverlay("正在加载选集清单...");
+  const tStart = Date.now();
   const mySeq = ++hcpState.reqSeq;
   try {
-    const qs = new URLSearchParams({ provider_id: target.provider_id, item_id: target.item_id });
+    // 若有续播记录则并发预解析续播集，否则并发预解析第 1 集（省掉整整一轮串行等待）
+    let hintEp1 = 1;
+    if (autoPlay && tryResume) {
+      const rec0 = _hcpReadWatchHistory()[`${target.provider_id}|${target.item_id}`];
+      if (rec0 && Number(rec0.ep_idx) >= 0) hintEp1 = Number(rec0.ep_idx) + 1;
+    }
+    if (autoPlay) _hcpFetchPlayInfo(target, hintEp1).catch(() => {});
+
+    const qs = new URLSearchParams({ provider_id: target.provider_id, title: target.title, item_id: target.item_id });
     const r = await api(`${HC_API}/episodes?${qs.toString()}`);
     if (mySeq !== hcpState.reqSeq) return;
     hcpState.episodes = Array.isArray(r.episodes) ? r.episodes : [];
+    const epSec = ((Date.now() - tStart) / 1000).toFixed(1);
     _hcpRenderEpisodes();
     if (autoPlay && hcpState.episodes.length) {
       let startIdx = 0;
@@ -4379,13 +5222,15 @@ async function _hcpSwitchSeason(sIdx, autoPlay = true, tryResume = false) {
           }
         }
       }
+      _hcpSetOverlay(`选集就绪 (${epSec}s)，正在解析播放地址...`);
       await _hcpPlayEpisode(startIdx, startSec);
     } else if (!hcpState.episodes.length) {
       _hcpSetOverlay("该组件暂未返回可播放选集");
     }
   } catch (e) {
     if (mySeq !== hcpState.reqSeq) return;
-    _hcpSetOverlay(`获取选集失败: ${e.message}`);
+    const msg = String(e.message || e).replace(/^获取选集失败[:：]\s*/, "");
+    _hcpSetOverlay(`获取选集失败：${msg}（可点右上角「🔍 搜索栏」换其他源试试）`);
   }
 }
 
@@ -4401,12 +5246,24 @@ function _hcpHandleEnded() {
 }
 
 async function hcOpenPlayerModal(item) {
+  // 打开播放时若后台正在全源搜索，自动暂停避免上游并发排队拖慢开播
+  if (state.hc.searchRunning && !state.hc.searchPaused) {
+    hcTogglePauseSearch();
+    toast("已自动暂停后台搜索，优先加载播放");
+  }
   const modal = $("hcPlayerModal");
   if (!modal) return;
   modal.classList.remove("hidden");
   _hcpDestroyHls();
+  _hcpBindDrag();
+  _hcpBindOscAndMenu();
+  if ($("hcpMpvMenu")) $("hcpMpvMenu").classList.add("hidden");
+  if ($("hcpInfoPanel")) $("hcpInfoPanel").classList.add("hidden");
+  _hcpSetDrawerOpen(_hcpIsDrawerSavedOpen(), false);
+  _hcpShowOsc();
 
   hcpState.prefetch = {};
+  hcpState.inflight = {};
   hcpState.seasons = [{
     provider_id: item.provider_id,
     provider_title: item.provider_title,
@@ -4419,14 +5276,30 @@ async function hcOpenPlayerModal(item) {
 
   // 绑定控制按钮
   $("hcpCloseBtn").onclick = _hcpCloseModal;
+  if ($("hcpPipBtn")) $("hcpPipBtn").onclick = _hcpTogglePip;
+  if ($("hcpNativePipBtn")) $("hcpNativePipBtn").onclick = _hcpToggleNativePip;
+  if ($("hcpSpeedSel")) {
+    $("hcpSpeedSel").value = String(_hcpGetSavedSpeed());
+    $("hcpSpeedSel").onchange = () => _hcpSetSpeed(Number($("hcpSpeedSel").value), true);
+  }
+  if ($("hcpBack10Btn")) $("hcpBack10Btn").onclick = () => _hcpSeekBy(-10);
+  if ($("hcpFwd10Btn")) $("hcpFwd10Btn").onclick = () => _hcpSeekBy(10);
+  if ($("hcpMuteBtn")) $("hcpMuteBtn").onclick = () => {
+    const vv = $("hcpVideo");
+    if (!vv) return;
+    vv.muted = !vv.muted;
+    _hcpSyncMuteBtn();
+    _hcpShowHud(vv.muted ? "已静音" : `音量 ${Math.round(vv.volume * 100)}%`);
+  };
+  if ($("hcpShotBtn")) $("hcpShotBtn").onclick = _hcpTakeScreenshot;
+  if ($("hcpFullBtn")) $("hcpFullBtn").onclick = _hcpToggleFullscreen;
   if ($("hcpSearchSameBtn")) {
     $("hcpSearchSameBtn").onclick = () => {
       const t = (hcpState.item && hcpState.item.title) || item.title || "";
-      _hcpCloseModal();
-      hcQuickSearchTitle(t);
+      hcCopyTitleToSearch(t);
     };
   }
-  modal.onclick = (e) => { if (e.target === modal) _hcpCloseModal(); };
+  modal.onclick = null;
   $("hcpPrevBtn").onclick = () => { if (hcpState.curEpIdx > 0) _hcpPlayEpisode(hcpState.curEpIdx - 1, 0); };
   $("hcpNextBtn").onclick = () => { if (hcpState.curEpIdx + 1 < hcpState.episodes.length) _hcpPlayEpisode(hcpState.curEpIdx + 1, 0); };
   if ($("hcpRotateBtn")) $("hcpRotateBtn").onclick = _hcpToggleRotate;
@@ -4480,8 +5353,47 @@ async function hcOpenPlayerModal(item) {
     };
   }
   document.onkeydown = (ev) => {
-    if (ev.key === "Escape" && !$("hcPlayerModal").classList.contains("hidden")) {
+    const modalEl = $("hcPlayerModal");
+    if (!modalEl || modalEl.classList.contains("hidden")) return;
+    const tag = (document.activeElement && document.activeElement.tagName) || "";
+    if (ev.key === "Escape") {
+      if ($("hcpMpvMenu") && !$("hcpMpvMenu").classList.contains("hidden")) { _hcpCloseMenu(); return; }
+      if ($("hcpInfoPanel") && !$("hcpInfoPanel").classList.contains("hidden")) { $("hcpInfoPanel").classList.add("hidden"); return; }
       _hcpCloseModal();
+      return;
+    }
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    const vv = $("hcpVideo");
+    const lk = String(ev.key || "").toLowerCase();
+    if (ev.code === "Space" || lk === "k") {
+      ev.preventDefault();
+      if (vv) {
+        if (vv.paused) { vv.play().catch(() => {}); _hcpShowHud("继续播放"); }
+        else { vv.pause(); _hcpShowHud("已暂停"); }
+      }
+      _hcpShowOsc();
+      return;
+    }
+    if (ev.key === "ArrowLeft") { ev.preventDefault(); const p = _hcpGetCtrlPrefs(); _hcpSeekBy(ev.shiftKey ? -p.seekShiftStep : -p.seekStep); return; }
+    if (ev.key === "ArrowRight") { ev.preventDefault(); const p = _hcpGetCtrlPrefs(); _hcpSeekBy(ev.shiftKey ? p.seekShiftStep : p.seekStep); return; }
+    if (ev.key === "<" || ev.key === "PageUp") { ev.preventDefault(); if (hcpState.curEpIdx > 0) _hcpPlayEpisode(hcpState.curEpIdx - 1, 0); return; }
+    if (ev.key === ">" || ev.key === "PageDown") { ev.preventDefault(); if (hcpState.curEpIdx + 1 < (hcpState.episodes || []).length) _hcpPlayEpisode(hcpState.curEpIdx + 1, 0); return; }
+    if (ev.key === "ArrowUp" && vv) { ev.preventDefault(); _hcpAdjustVolume(1); return; }
+    if (ev.key === "ArrowDown" && vv) { ev.preventDefault(); _hcpAdjustVolume(-1); return; }
+    if (lk === "m" && vv) { vv.muted = !vv.muted; _hcpSyncMuteBtn(); _hcpUpdateOsc(); _hcpShowHud(vv.muted ? "已静音" : `音量 ${Math.round(vv.volume * 100)}%`); }
+    else if (lk === "f") _hcpToggleFullscreen();
+    else if (lk === "p") _hcpTogglePip();
+    else if (lk === "l") _hcpToggleDrawer();
+    else if (lk === "i") _hcpShowStatsPanel();
+    else if (lk === "s") _hcpTakeScreenshot();
+    else if (lk === "h" || ev.key === "?") _hcpShowKeysPanel();
+    else if (lk === "r" || ev.key === "Backspace") _hcpSetSpeed(1, true);
+    else if (ev.key === "[" || lk === "c") {
+      const idx = _HCP_SPEEDS.indexOf(_hcpGetSavedSpeed());
+      _hcpSetSpeed(_HCP_SPEEDS[Math.max(0, (idx < 0 ? 2 : idx) - 1)], true);
+    } else if (ev.key === "]" || lk === "x") {
+      const idx = _HCP_SPEEDS.indexOf(_hcpGetSavedSpeed());
+      _hcpSetSpeed(_HCP_SPEEDS[Math.min(_HCP_SPEEDS.length - 1, (idx < 0 ? 2 : idx) + 1)], true);
     }
   };
   if ($("hcpRestartBtn")) {
@@ -4499,8 +5411,16 @@ async function hcOpenPlayerModal(item) {
   const v = $("hcpVideo");
   if (v) {
     _playerBindPersist(v);
+    v.playbackRate = _hcpGetSavedSpeed();
     v.onended = _hcpHandleEnded;
     v.onpause = () => _hcpSaveProgress(true);
+    v.onvolumechange = _hcpSyncMuteBtn;
+    v.onratechange = () => {
+      if ($("hcpSpeedSel") && _HCP_SPEEDS.includes(v.playbackRate)) {
+        $("hcpSpeedSel").value = String(v.playbackRate);
+      }
+    };
+    _hcpSyncMuteBtn();
   }
   if ($("hcpAutoNext")) {
     $("hcpAutoNext").checked = _playerReadPrefs().autoNext;

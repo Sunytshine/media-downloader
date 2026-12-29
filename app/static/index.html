@@ -82,6 +82,8 @@
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <div id="hcSearchProgText" class="pb-text" style="flex:1 1 auto;min-width:180px;"></div>
           <div class="row-gap" style="gap:6px;flex:0 0 auto;">
+            <button id="hcSearchPauseBtn" class="btn btn-ghost hidden" style="padding:2px 8px;font-size:12px;" title="暂停/继续接收搜索结果">暂停</button>
+            <button id="hcSearchStopBtn" class="btn btn-ghost hidden" style="padding:2px 8px;font-size:12px;color:#f87171;" title="停止本次搜索并保留当前已找到的结果">停止</button>
             <button id="hcResearchBtn" class="btn btn-ghost hidden" style="padding:2px 8px;font-size:12px;" title="忽略快照，重新实时搜索">重新实时搜索</button>
             <select id="hcSearchRelFilter" style="padding:2px 6px;font-size:12px;flex:0 0 auto;" title="按标题相关度筛选与排序（切换即时生效，不重新搜索）">
               <option value="exact" selected>仅完整匹配</option>
@@ -1373,45 +1375,124 @@
     </div>
   </div>
 
-  <div id="hcPlayerModal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-card hcp-card">
-      <div class="row-between hcp-head">
+  <div id="hcPlayerModal" class="modal hcp-floating hidden" role="dialog" aria-modal="false">
+    <div id="hcpCard" class="modal-card hcp-card hcp-mpv-card">
+      <div id="hcpHead" class="row-between hcp-head hcp-mpv-head">
         <div style="min-width:0;flex:1">
           <div id="hcpTitle" class="hcp-title">在线播放</div>
-          <div id="hcpSub" class="muted" style="font-size:12px">正在加载选集...</div>
+          <div id="hcpSub" class="muted hcp-sub-compact">正在加载选集...</div>
         </div>
-        <div class="row-gap" style="flex:0 0 auto">
-          <button id="hcpSearchSameBtn" class="btn btn-secondary btn-sm" title="关闭播放器并跨源搜索同名影片">🔍 搜同名换源</button>
-          <button id="hcpCloseBtn" class="btn btn-ghost btn-sm">关闭</button>
-        </div>
-      </div>
-      <div class="hcp-video-wrap">
-        <video id="hcpVideo" controls playsinline preload="metadata"></video>
-        <div id="hcpOverlay" class="hcp-overlay hidden"></div>
-      </div>
-      <div class="row-between hcp-controls">
-        <div class="row-gap" style="flex-wrap:wrap">
-          <label class="check-label" style="font-size:12px"><input type="checkbox" id="hcpAutoNext" checked /> 自动连播</label>
-          <button id="hcpPrevBtn" class="btn btn-ghost btn-sm">上一集</button>
-          <button id="hcpNextBtn" class="btn btn-ghost btn-sm">下一集</button>
-          <button id="hcpRotateBtn" class="btn btn-ghost btn-sm" title="切换横屏/竖屏或全屏观看">横竖屏</button>
-          <button id="hcpRestartBtn" class="btn btn-ghost btn-sm hidden" title="从头播放本集">重头播</button>
-          <select id="hcpExtPlayerSel" style="padding:3px 6px;font-size:12px" title="使用外部播放器打开当前集">
-            <option value="">外部播放...</option>
-            <option value="potplayer">PotPlayer (PC)</option>
-            <option value="vlc">VLC</option>
-            <option value="infuse">Infuse (iOS)</option>
-            <option value="nplayer">nPlayer (iOS)</option>
-            <option value="mx">MX Player (安卓)</option>
-            <option value="copy">复制直链</option>
+        <div class="row-gap hcp-head-actions" style="flex:0 0 auto">
+          <select id="hcpSpeedSel" class="hcp-sel" title="播放速度">
+            <option value="0.5">0.5x</option>
+            <option value="0.75">0.75x</option>
+            <option value="1" selected>1.0x</option>
+            <option value="1.25">1.25x</option>
+            <option value="1.5">1.5x</option>
+            <option value="2">2.0x</option>
+            <option value="3">3.0x</option>
           </select>
-          <button id="hcpExportM3uBtn" class="btn btn-ghost btn-sm" title="导出当前集/已解析集数为 .m3u 播放列表">导出.m3u</button>
+          <button id="hcpPipBtn" class="btn btn-secondary btn-sm" title="独立小窗（可拖出浏览器，带上下集控制）">独立小窗</button>
+          <button id="hcpNativePipBtn" class="btn btn-ghost btn-sm" title="纯净画中画">画中画</button>
+          <button id="hcpSearchSameBtn" class="btn btn-ghost btn-sm" title="将当前标题复制到搜索栏">🔍 搜索栏</button>
+          <button id="hcpCloseBtn" class="btn btn-ghost btn-sm hcp-close-btn" title="关闭（Esc）">✕</button>
         </div>
-        <button id="hcpDlBtn" class="btn btn-secondary btn-sm">下载当前季</button>
       </div>
-      <div id="hcpSeasonsBar" class="hcp-chip-bar hidden"></div>
-      <div id="hcpRangesBar" class="hcp-chip-bar hidden"></div>
-      <div id="hcpEpGrid" class="hcp-ep-grid"></div>
+
+      <div id="hcpVideoWrap" class="hcp-video-wrap hcp-osc-visible">
+        <video id="hcpVideo" playsinline preload="metadata"></video>
+        <div id="hcpOverlay" class="hcp-overlay hidden"></div>
+        <div id="hcpHud" class="hcp-hud hidden"></div>
+
+        <!-- mpv 风格左上 ☰ 弹出菜单 -->
+        <div id="hcpMpvMenu" class="hcp-mpv-menu hidden" role="menu">
+          <input id="hcpMenuFilter" class="hcp-menu-filter" type="text" placeholder="筛选菜单..." autocomplete="off" />
+          <div id="hcpMenuList" class="hcp-menu-list">
+            <button type="button" class="hcp-menu-item" data-act="playlist"><span>播放列表 / 选集</span><kbd>L</kbd></button>
+            <button type="button" class="hcp-menu-item" data-act="history"><span>播放历史</span></button>
+            <button type="button" class="hcp-menu-item" data-act="keys"><span>快捷键说明</span><kbd>?</kbd></button>
+            <button type="button" class="hcp-menu-item" data-act="prefs"><span>步进与音量设置</span></button>
+            <button type="button" class="hcp-menu-item" data-act="stats"><span>媒体信息 / 统计</span><kbd>I</kbd></button>
+            <button type="button" class="hcp-menu-item" data-act="shot"><span>截图保存 PNG</span><kbd>S</kbd></button>
+            <button type="button" class="hcp-menu-item" data-act="rotate"><span>横竖屏旋转</span></button>
+            <button type="button" class="hcp-menu-item" data-act="autonext"><span id="hcpMenuAutoNextTxt">自动连播：开</span></button>
+            <button type="button" class="hcp-menu-item" data-act="restart"><span>重头播放本集</span></button>
+            <button type="button" class="hcp-menu-item" data-act="searchsame"><span>复制标题到搜索栏</span></button>
+            <button type="button" class="hcp-menu-item" data-act="m3u"><span>导出整季 .m3u</span></button>
+            <button type="button" class="hcp-menu-item" data-act="download"><span>下载当前季</span></button>
+          </div>
+        </div>
+
+        <!-- mpv 风格信息面板（统计/快捷键/历史） -->
+        <div id="hcpInfoPanel" class="hcp-info-panel hidden">
+          <div class="hcp-info-head">
+            <span id="hcpInfoTitle">信息</span>
+            <button type="button" id="hcpInfoClose" class="hcp-osc-icon-btn" title="关闭">✕</button>
+          </div>
+          <div id="hcpInfoBody" class="hcp-info-body"></div>
+        </div>
+
+        <!-- mpv 风格底部悬浮 OSC 控制条 -->
+        <div id="hcpOsc" class="hcp-osc">
+          <div class="hcp-osc-top">
+            <div class="hcp-osc-top-left">
+              <button type="button" id="hcpMenuBtn" class="hcp-osc-icon-btn" title="菜单">☰</button>
+              <button type="button" id="hcpPrevBtn" class="hcp-osc-icon-btn" title="上一集（&lt;）">◀</button>
+              <button type="button" id="hcpNextBtn" class="hcp-osc-icon-btn" title="下一集（&gt;）">▶</button>
+              <span id="hcpOscTitle" class="hcp-osc-title">在线播放</span>
+            </div>
+            <div id="hcpCacheStat" class="hcp-osc-cache">Cache: --</div>
+          </div>
+          <div class="hcp-osc-bottom">
+            <button type="button" id="hcpPlayBtn" class="hcp-osc-btn hcp-osc-play" title="播放/暂停（空格）">▶</button>
+            <button type="button" id="hcpBackBtn" class="hcp-osc-btn" title="快退 10 秒（←）">⏮</button>
+            <button type="button" id="hcpFwdBtn" class="hcp-osc-btn" title="快进 10 秒（→）">⏭</button>
+            <span id="hcpCurTime" class="hcp-osc-time">00:00:00</span>
+            <div id="hcpSeekWrap" class="hcp-seek-wrap" title="点击或拖动跳转进度">
+              <div class="hcp-seek-rail">
+                <div id="hcpSeekBuf" class="hcp-seek-buf"></div>
+                <div id="hcpSeekFill" class="hcp-seek-fill"></div>
+              </div>
+              <div id="hcpSeekKnob" class="hcp-seek-knob"></div>
+            </div>
+            <span id="hcpRemTime" class="hcp-osc-time hcp-osc-rem">-00:00:00</span>
+            <button type="button" id="hcpMuteBtn" class="hcp-osc-btn" title="静音/取消静音（M）">🔊</button>
+            <input id="hcpVolSlider" class="hcp-vol-slider" type="range" min="0" max="1" step="0.01" value="1" title="音量（↑/↓）" />
+            <button type="button" id="hcpOscListBtn" class="hcp-osc-icon-btn" style="flex:0 0 auto;font-size:12px" title="播放列表 / 选集（L）">选集</button>
+            <button type="button" id="hcpOscRotateBtn" class="hcp-osc-icon-btn" style="flex:0 0 auto;font-size:12px" title="横竖屏旋转">横竖屏</button>
+            <button type="button" id="hcpFullBtn" class="hcp-osc-btn" title="全屏（F）">⛶</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 可折叠播放列表抽屉（选集/多季/外部播放） -->
+      <div id="hcpDrawer" class="hcp-drawer hidden">
+        <div class="row-between hcp-drawer-bar">
+          <div class="row-gap" style="flex-wrap:wrap;gap:6px">
+            <span class="hcp-drawer-label">播放列表</span>
+            <label class="check-label hcp-check"><input type="checkbox" id="hcpAutoNext" checked /> 连播</label>
+            <button id="hcpRestartBtn" class="btn btn-ghost btn-sm hidden">重头播</button>
+          </div>
+          <div class="row-gap" style="flex-wrap:wrap;gap:6px">
+            <button id="hcpShotBtn" class="btn btn-ghost btn-sm">截图</button>
+            <button id="hcpRotateBtn" class="btn btn-ghost btn-sm">横竖屏</button>
+            <select id="hcpExtPlayerSel" class="hcp-sel" title="外部播放器">
+              <option value="">外部播放...</option>
+              <option value="potplayer">PotPlayer</option>
+              <option value="vlc">VLC</option>
+              <option value="infuse">Infuse</option>
+              <option value="nplayer">nPlayer</option>
+              <option value="mx">MX Player</option>
+              <option value="copy">复制直链</option>
+            </select>
+            <button id="hcpExportM3uBtn" class="btn btn-ghost btn-sm">导出.m3u</button>
+            <button id="hcpDlBtn" class="btn btn-primary btn-sm">下载当前季</button>
+          </div>
+        </div>
+        <div id="hcpSeasonsBar" class="hcp-chip-bar hidden"></div>
+        <div id="hcpRangesBar" class="hcp-chip-bar hidden"></div>
+        <div id="hcpEpGrid" class="hcp-ep-grid"></div>
+      </div>
     </div>
   </div>
 
