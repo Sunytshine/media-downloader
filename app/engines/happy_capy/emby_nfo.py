@@ -12,8 +12,9 @@ from xml.sax.saxutils import escape as xml_escape
 
 from app.core.config import load_global_settings
 
-_MERGED_RANGE_RE = re.compile(r"^E(\d{1,5})-E(\d{1,5})\.(mp4|mkv|mov|m4v)$", re.IGNORECASE)
-_SINGLE_EP_RE = re.compile(r"^E(\d{1,5})\.(mp4|mkv|mov|m4v)$", re.IGNORECASE)
+from .naming import parse_episode_filename
+
+_VIDEO_EXTS = (".mp4", ".mkv", ".mov", ".m4v")
 
 
 def _probe_runtime_minutes(video_file: Path) -> int:
@@ -317,20 +318,23 @@ def write_hc_series_nfo(
     for f in sorted(season_dir.iterdir()):
         if not f.is_file():
             continue
-        m_range = _MERGED_RANGE_RE.match(f.name)
-        m_single = _SINGLE_EP_RE.match(f.name)
-        if not m_range and not m_single:
+        if f.suffix.lower() not in _VIDEO_EXTS:
             continue
+        parsed = parse_episode_filename(f.name)
+        if not parsed:
+            continue
+        _f_season, _f_start, _f_end = parsed
+        m_range = _f_end > _f_start
+        m_single = not m_range
         if first_video is None:
             first_video = f
         ep_nfo = f.with_suffix(".nfo")
         if m_range:
-            s_ep, e_ep = int(m_range.group(1)), int(m_range.group(2))
+            s_ep, e_ep = _f_start, _f_end
             ep_num = s_ep
             ep_title = f"第 {s_ep}-{e_ep} 集合集"
         else:
-            assert m_single is not None
-            ep_num = int(m_single.group(1))
+            ep_num = _f_start
             ep_title = f"第 {ep_num} 集"
         runtime = _probe_runtime_minutes(f)
         ep_uid = f"{unique_id}:s{s_num}e{ep_num}" if unique_id else ""

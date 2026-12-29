@@ -2,9 +2,13 @@
 
 插件化多引擎 NAS 媒体下载、在线观看与有声书归档中心（FastAPI + 响应式前端，PC / 手机自适应）。
 
-当前版本：**`v2.14`**（Sunytshine fork，基于上游 blusky0/media-downloader v2.12）
+当前版本：**`v2.15`**（Sunytshine fork，基于上游 blusky0/media-downloader v2.12）
 
 > 本 fork 由 GitHub Actions 自动构建多架构镜像（linux/amd64、linux/arm64）并推送到 GHCR，推送到 `main` 即触发。更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+## v2.15 更新说明（2026-12-29）
+
+- Happy Capy 剧集改用 Emby 标准多集命名：单集 `<剧名> - S01E008.mp4`，合并卷 `<剧名> - S01E001-E007.mp4`，Emby 可按季/集范围正确识别。解析兼容旧 `E001-E007` 命名，存量目录追更计数、合并、nfo 生成不受影响；合并时保留的单集会自动改名为新格式。
 
 ## v2.14 更新说明（2026-12-29）
 

@@ -114,5 +114,19 @@ class RichNfoAndManifestFreeCountTest(unittest.TestCase):
             self.assertIn("<plot>简介</plot>", (season / "season.nfo").read_text(encoding="utf-8"))
 
 
+class EmbyNamingTest(unittest.TestCase):
+    def test_stem_and_parse_new_and_legacy(self) -> None:
+        from app.engines.happy_capy.naming import (
+            episode_stem, merged_stem, parse_episode_filename,
+        )
+        self.assertEqual(episode_stem("剧名", 1, 8, 3), "剧名 - S01E008")
+        self.assertEqual(merged_stem("剧名", 1, 9, 121, 3), "剧名 - S01E009-E121")
+        self.assertEqual(parse_episode_filename("剧名 - S01E009-E121.mp4"), (1, 9, 121))
+        self.assertEqual(parse_episode_filename("剧名 - S02E03.mp4"), (2, 3, 3))
+        self.assertEqual(parse_episode_filename("E001-E007.mp4"), (0, 1, 7))
+        self.assertEqual(parse_episode_filename("E008.mp4"), (0, 8, 8))
+        self.assertIsNone(parse_episode_filename("poster.jpg"))
+
+
 if __name__ == "__main__":
     unittest.main()

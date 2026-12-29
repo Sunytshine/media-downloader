@@ -316,14 +316,15 @@ def count_local_episodes(file_path: str) -> int:
                         return orig
                 except Exception:
                     pass
-            # 合并卷文件名自带集数范围（E001-E007.mp4 = 7 集），无需 .merge_manifest.json
+            # 合并卷文件名自带集数范围（S01E001-E007 = 7 集，兼容旧 E001-E007），无需 .merge_manifest.json
             total = 0
             for f in fp.iterdir():
                 if not (f.is_file() and f.suffix.lower() in (".mp4", ".mkv", ".ts", ".mov", ".webm") and f.stat().st_size > 4096):
                     continue
-                m = re.match(r"^E(\d{1,5})-E(\d{1,5})\.", f.name, re.IGNORECASE)
-                if m:
-                    total += max(1, int(m.group(2)) - int(m.group(1)) + 1)
+                from .naming import parse_episode_filename
+                parsed = parse_episode_filename(f.name)
+                if parsed:
+                    total += parsed[2] - parsed[1] + 1
                 else:
                     total += 1
             return total

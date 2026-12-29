@@ -8,7 +8,7 @@
   1) ffmpeg 返回码为 0 且输出文件存在
   2) 合并文件体积 >= 原分集体积之和的 95%
   3) ffprobe 读取的合并总时长与原分集时长之和误差 <= 2.0 秒
-- 不再写 .merge_manifest.json：合并卷文件名（E001-E007）自带集数范围，追更计数直接解析文件名
+- 不再写 .merge_manifest.json：合并卷文件名（S01E001-E007）自带集数范围，追更计数直接解析文件名
 """
 from __future__ import annotations
 
@@ -19,8 +19,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-_EP_FILE_RE = re.compile(r"^E(\d{1,5})\.(mp4|mkv|mov|m4v)$", re.IGNORECASE)
-_MERGED_FILE_RE = re.compile(r"^E\d{1,5}-E\d{1,5}\.mp4$", re.IGNORECASE)
+from .naming import merged_stem, parse_episode_filename, season_num_from_dir, show_title_from_dir
+
+_VIDEO_EXTS = (".mp4", ".mkv", ".mov", ".m4v")
 MANIFEST_NAME = ".merge_manifest.json"
 
 
@@ -194,7 +195,7 @@ def merge_season_dir(
     merge_value: int | None = None,
     max_file_mb: int = 0,
 ) -> dict[str, Any]:
-    """对单个季目录内的 E01.mp4... 分集执行无损合并，支持按时长 / 按集数 / 整季合一及单卷体积上限分卷。"""
+    """对单个季目录内的单集文件执行无损合并，支持按时长 / 按集数 / 整季合一及单卷体积上限分卷。"""
     if not season_dir.is_dir():
         return {"ok": False, "error": f"目录不存在: {season_dir}", "merged_groups": []}
     eff_mode = (merge_mode or "duration").strip().lower()
@@ -206,12 +207,15 @@ def merge_season_dir(
 
     ep_files: list[tuple[int, Path]] = []
     for f in season_dir.iterdir():
-        if not f.is_file():
+        if not f.is_file() or f.suffix.lower() not in _VIDEO_EXTS:
             continue
-        m = _EP_FILE_RE.match(f.name)
-        if m:
-            ep_files.append((int(m.group(1)), f))
+        parsed = parse_episode_filename(f.name)
+        # 只合并单集文件（start==end），已合并卷不重复合并
+        if parsed and parsed[1] == parsed[2]:
+            ep_files.append((parsed[1], f))
     ep_files.sort(key=lambda x: x[0])
+    show_title = show_title_from_dir(season_dir)
+    season_num = season_num_from_dir(season_dir)
 
     if len(ep_files) < 2:
         return {
@@ -224,7 +228,7 @@ def merge_season_dir(
             "failed_groups": [],
         }
 
-    # 决定编号宽度（<=99 集用 E01-E03，>=100 集用 E001-E030）
+    # 决定编号宽度（<=99 集用 E01，>=100 集用 E001）
     max_ep_num = ep_files[-1][0]
     pad_w = 3 if max_ep_num >= 100 else 2
 
@@ -264,12 +268,26 @@ def merge_season_dir(
 
     for grp in groups:
         if len(grp) < 2:
-            kept_single_eps.append(grp[0]["path"].name)
+            # 单集保留但统一改名为 Emby 标准命名（旧 E008.mp4 -> 剧名 - S01E008.mp4）
+            single = grp[0]["path"]
+            ep_no = int(grp[0]["ep_num"])
+            from .naming import episode_stem as _ep_stem
+            new_single = season_dir / f"{_ep_stem(show_title, season_num, ep_no, pad_w)}{single.suffix.lower()}"
+            if single != new_single and not new_single.exists():
+                try:
+                    single.replace(new_single)
+                    old_nfo = single.with_suffix(".nfo")
+                    if old_nfo.exists() and not new_single.with_suffix(".nfo").exists():
+                        old_nfo.replace(new_single.with_suffix(".nfo"))
+                    single = new_single
+                except OSError:
+                    pass
+            kept_single_eps.append(single.name)
             continue
 
         start_ep = int(grp[0]["ep_num"])
         end_ep = int(grp[-1]["ep_num"])
-        out_name = f"E{start_ep:0{pad_w}d}-E{end_ep:0{pad_w}d}.mp4"
+        out_name = f"{merged_stem(show_title, season_num, start_ep, end_ep, pad_w)}.mp4"
         out_file = season_dir / out_name
         tmp_out = season_dir / f".{out_name}.merging.mp4"
         concat_txt = season_dir / f".concat_{start_ep}_{end_ep}.txt"

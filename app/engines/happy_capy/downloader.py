@@ -439,7 +439,7 @@ class DownloadManager:
                         )
                         return
 
-                # 单部视频也统一按 Emby 剧集结构归档：HappyCapy/<组件名>/<视频名>/Season 01/E01.mp4
+                # 单部视频也统一按 Emby 剧集结构归档：HappyCapy/<组件名>/<视频名>/Season 01/<视频名> - S01E01.mp4
                 from .seasons import parse_season_info as _psi_single
                 _si_single = _psi_single(title)
                 _show_base = _si_single.get("canonical_base") or _si_single.get("base_title") or show_name
@@ -447,8 +447,11 @@ class DownloadManager:
                 _show_dir = DOWNLOAD_DIR / sanitize_name(provider_title, 60) / sanitize_name(_show_base, 80)
                 _season_dir = _show_dir / f"Season {_s_num_single:02d}"
                 _season_dir.mkdir(parents=True, exist_ok=True)
+                from .naming import episode_stem as _ep_stem_single
                 final_file = await self._download_single_stream(
-                    tid, ep["url"], ep["headers"], _season_dir, "E01", threads, proxy_url
+                    tid, ep["url"], ep["headers"], _season_dir,
+                    _ep_stem_single(sanitize_name(_show_base, 80), _s_num_single, 1),
+                    threads, proxy_url
                 )
                 size = final_file.stat().st_size
                 try:
@@ -512,15 +515,24 @@ class DownloadManager:
                 file_path=str(series_dir),
             )
             pad_w = 3 if total_eps >= 100 else 2
+            from .naming import episode_stem as _ep_stem
+            _naming_show = sanitize_name(
+                (sinfo.get("canonical_base") or sinfo.get("base_title") or show_name), 80
+            )
+            _naming_season = int(sinfo.get("season_num") or 1)
             for idx, ep in enumerate(episodes, 1):
                 if tid in self._canceled:
                     return
                 ep_num = int(ep.get("episode_number") or idx)
-                ep_name = f"E{ep_num:0{pad_w}d}"
+                ep_name = _ep_stem(_naming_show, _naming_season, ep_num, pad_w)
                 ep_label = f"[{idx}/{total_eps}集] "
                 existing = series_dir / f"{ep_name}.mp4"
                 if not existing.exists():
-                    for alt_name in (f"E{ep_num:02d}.mp4", f"E{ep_num:03d}.mp4"):
+                    for alt_name in (
+                        f"E{ep_num:02d}.mp4", f"E{ep_num:03d}.mp4",
+                        f"{_ep_stem(_naming_show, _naming_season, ep_num, 2)}.mp4",
+                        f"{_ep_stem(_naming_show, _naming_season, ep_num, 3)}.mp4",
+                    ):
                         alt = series_dir / alt_name
                         if alt.exists() and alt.stat().st_size > 4096:
                             try:

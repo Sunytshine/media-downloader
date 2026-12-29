@@ -2,6 +2,10 @@
 
 本仓库为 [blusky0/media-downloader](https://github.com/blusky0/media-downloader) 的 fork，镜像由 GitHub Actions 自动构建并推送到 `ghcr.io/sunytshine/media-downloader`（`latest` + 短 SHA 标签，linux/amd64、linux/arm64）。
 
+## v2.15（2026-12-29，fork）
+
+- Happy Capy 剧集改用 Emby 标准多集命名 `<剧名> - S01E001-E007.mp4`（单集 `S01E008`），新增 `naming.py` 统一生成/解析，兼容旧 `E001-E007` 命名；合并保留单集自动改名。
+
 ## v2.14（2026-12-29，fork）
 
 - nfo 字段完善：tvshow/movie/season/单集 nfo 补齐 sorttitle、uniqueid、releasedate、tag、poster/thumb/fanart、plot/outline、runtime（ffprobe 实测）、displayepisode 等标准字段；已有旧 nfo 自动补齐，单集/季 nfo 刷新为新格式。
