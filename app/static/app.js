@@ -767,8 +767,12 @@ function hcRenderItems() {
     });
     const body = document.createElement("div");
     body.className = "item-body";
-    body.innerHTML = `<div class="item-title" title="${esc(it.title)} — 点击在线观看">${esc(it.title)}</div>`;
+    body.innerHTML = `<div class="item-title-row"><div class="item-title" title="${esc(it.title)} — 点击在线观看">${esc(it.title)}</div><button type="button" class="item-quick-search" title="跨源搜索同名：${esc(hcCleanSearchTitle(it.title))}" aria-label="搜同名">🔍</button></div>`;
     body.querySelector(".item-title").addEventListener("click", () => hcOpenPlayerModal(it));
+    body.querySelector(".item-quick-search").addEventListener("click", (e) => {
+      e.stopPropagation();
+      hcQuickSearchTitle(it.title);
+    });
     const meta = document.createElement("div");
     meta.className = "item-meta";
     const srcWrap = document.createElement("div");
@@ -1007,12 +1011,14 @@ function hcRestoreSearchSnapshot() {
     if ($("hcSearchKw") && snap.keyword) $("hcSearchKw").value = snap.keyword;
     if ($("hcSearchScope") && snap.scope) $("hcSearchScope").value = snap.scope;
     const filterEl = $("hcSearchRelFilter");
+    const restoreMode = (snap.mode === "exact" || snap.mode === "rel" || snap.mode === "all") ? snap.mode : hcGetDefaultRelMode();
+    hcSetDefaultRelMode(restoreMode, false);
     if (filterEl) {
-      filterEl.value = snap.mode || "rel";
       filterEl.onchange = () => {
         const next = filterEl.value;
-        if (next === "all" && state.hc.lastSearchMinScore > 0) hcSearch("all");
-        else hcApplySearchView();
+        hcSetDefaultRelMode(next, true);
+        hcSyncRelFilterNotice(next);
+        hcApplySearchView();
       };
     }
     $("hcExitSearchBtn").classList.remove("hidden");
@@ -1023,7 +1029,9 @@ function hcRestoreSearchSnapshot() {
     const d = new Date(Number(snap.ts));
     const hh = String(d.getHours()).padStart(2, "0");
     const mm = String(d.getMinutes()).padStart(2, "0");
-    $("hcSearchProgText").textContent = (snap.status_text || `命中 ${snap.items.length} 条`) + ` · 已恢复 ${hh}:${mm} 快照`;
+    const baseTxt = (snap.status_text || `总存 ${snap.items.length} 条`) + ` · 已恢复 ${hh}:${mm} 快照`;
+    $("hcSearchProgText").dataset.baseText = baseTxt;
+    $("hcSearchProgText").textContent = baseTxt;
     hcApplySearchView();
     return true;
   } catch {
@@ -1031,9 +1039,37 @@ function hcRestoreSearchSnapshot() {
   }
 }
 
+const HC_SEARCH_REL_DEFAULT_KEY = "md_hc_search_rel_default_v1";
+
+function hcGetDefaultRelMode() {
+  try {
+    const v = localStorage.getItem(HC_SEARCH_REL_DEFAULT_KEY);
+    if (v === "exact" || v === "rel" || v === "all") return v;
+  } catch {}
+  return "exact";
+}
+
+function hcSetDefaultRelMode(mode, save = true) {
+  const m = (mode === "exact" || mode === "rel" || mode === "all") ? mode : "exact";
+  if (save) {
+    try { localStorage.setItem(HC_SEARCH_REL_DEFAULT_KEY, m); } catch {}
+  }
+  const dEl = $("hcSearchRelDefault");
+  if (dEl) dEl.value = m;
+  const fEl = $("hcSearchRelFilter");
+  if (fEl) fEl.value = m;
+  return m;
+}
+
+function hcSyncRelFilterNotice(mode) {
+  if (mode === "all" && Number(state.hc.lastSearchMinScore || 0) > 0) {
+    toast("该旧快照未包含低相关条目；如需完整结果可点「重新实时搜索」", 3500);
+  }
+}
+
 function hcApplySearchView() {
   const filterEl = $("hcSearchRelFilter");
-  const curMode = filterEl ? filterEl.value : "rel";
+  const curMode = filterEl ? filterEl.value : hcGetDefaultRelMode();
   const src = state.hc.searchRawItems || [];
   const list = curMode === "exact" ? src.filter((x) => (x.search_score || 0) >= 90)
     : curMode === "rel" ? src.filter((x) => (x.search_score || 0) >= 40)
@@ -1047,9 +1083,16 @@ function hcApplySearchView() {
   });
   state.hc.items = list;
   hcRenderItems();
+  const progEl = $("hcSearchProgText");
+  if (progEl && state.hc.searchMode && src.length > 0) {
+    const base = String(progEl.dataset.baseText || progEl.textContent || "").replace(/\s*·\s*当前显示\s+\d+\/\d+\s*条.*$/, "");
+    progEl.dataset.baseText = base;
+    const label = curMode === "exact" ? "仅完整匹配" : curMode === "rel" ? "隐藏低相关" : "显示全部";
+    progEl.textContent = `${base} · 当前显示 ${list.length}/${src.length} 条（${label}）`;
+  }
 }
 
-async function hcLoadSnapshotById(snapId) {
+async function hcLoadSnapshotById(snapId, overrideMode) {
   try {
     const snap = await api(`${HC_API}/search/snapshots/${snapId}`);
     if (!snap || !Array.isArray(snap.items)) return toast("快照内容无效");
@@ -1059,13 +1102,17 @@ async function hcLoadSnapshotById(snapId) {
     state.hc.lastSearchMinScore = Number(snap.min_score ?? 40);
     if ($("hcSearchKw")) $("hcSearchKw").value = snap.keyword || "";
     if ($("hcSearchScope")) $("hcSearchScope").value = snap.scope || "all";
+    const useMode = (overrideMode === "exact" || overrideMode === "rel" || overrideMode === "all")
+      ? overrideMode
+      : hcGetDefaultRelMode();
+    hcSetDefaultRelMode(useMode, false);
     const filterEl = $("hcSearchRelFilter");
     if (filterEl) {
-      filterEl.value = (Number(snap.min_score ?? 40) === 0) ? "all" : "rel";
       filterEl.onchange = () => {
         const next = filterEl.value;
-        if (next === "all" && state.hc.lastSearchMinScore > 0) hcSearch("all", true);
-        else hcApplySearchView();
+        hcSetDefaultRelMode(next, true);
+        hcSyncRelFilterNotice(next);
+        hcApplySearchView();
       };
     }
     $("hcExitSearchBtn").classList.remove("hidden");
@@ -1077,11 +1124,13 @@ async function hcLoadSnapshotById(snapId) {
     if (rb) { rb.classList.remove("hidden"); rb.onclick = () => hcSearch(null, true); }
     const d = new Date(Number(snap.updated_at || 0) * 1000);
     const ts = `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-    const fNote = snap.filtered_low ? `（已过滤低相关 ${snap.filtered_low} 条）` : "";
-    const txt = `已加载快照（${ts}）· ${snap.scope_label || snap.scope} · 命中 ${snap.item_count} 条${fNote}`;
+    const fNote = snap.filtered_low ? `（旧快照曾过滤低相关 ${snap.filtered_low} 条）` : "";
+    const txt = `已加载快照（${ts}）· ${snap.scope_label || snap.scope} · 总存 ${snap.item_count} 条${fNote}`;
+    $("hcSearchProgText").dataset.baseText = txt;
     $("hcSearchProgText").textContent = txt;
+    hcSyncRelFilterNotice(useMode);
     hcApplySearchView();
-    hcSaveSearchSnapshot({ keyword: snap.keyword, scope: snap.scope, provider_ids: snap.provider_ids || [], mode: filterEl ? filterEl.value : "rel", min_score: snap.min_score ?? 40, found: snap.item_count, filtered_low: snap.filtered_low || 0, total_provs: snap.total_provs || 0, errs: 0, status_text: txt });
+    hcSaveSearchSnapshot({ keyword: snap.keyword, scope: snap.scope, provider_ids: snap.provider_ids || [], mode: useMode, min_score: snap.min_score ?? 40, found: snap.item_count, filtered_low: snap.filtered_low || 0, total_provs: snap.total_provs || 0, errs: 0, status_text: txt });
     const modal = $("hcSnapModal");
     if (modal) modal.classList.add("hidden");
     return true;
@@ -1133,9 +1182,16 @@ async function hcOpenSnapModal() {
       const ops = document.createElement("div");
       ops.className = "row-gap";
       ops.style.gap = "6px";
+      const modeSel = document.createElement("select");
+      modeSel.style.cssText = "padding:2px 6px;font-size:12px;";
+      modeSel.title = "选择该快照查看时的匹配度";
+      modeSel.innerHTML = `<option value="exact">仅完整匹配</option><option value="rel">隐藏低相关</option><option value="all">显示全部</option>`;
+      modeSel.value = hcGetDefaultRelMode();
+      modeSel.onclick = (e) => e.stopPropagation();
+      modeSel.onchange = (e) => { e.stopPropagation(); hcLoadSnapshotById(s.id, modeSel.value); };
       const btnView = document.createElement("button");
       btnView.className = "btn btn-primary"; btnView.style.cssText = "padding:3px 10px;font-size:12px;"; btnView.textContent = "查看";
-      btnView.onclick = (e) => { e.stopPropagation(); hcLoadSnapshotById(s.id); };
+      btnView.onclick = (e) => { e.stopPropagation(); hcLoadSnapshotById(s.id, modeSel.value); };
       const btnRe = document.createElement("button");
       btnRe.className = "btn btn-ghost"; btnRe.style.cssText = "padding:3px 8px;font-size:12px;"; btnRe.textContent = "重搜";
       btnRe.onclick = (e) => {
@@ -1143,7 +1199,7 @@ async function hcOpenSnapModal() {
         close();
         if ($("hcSearchKw")) $("hcSearchKw").value = s.keyword || "";
         if ($("hcSearchScope")) $("hcSearchScope").value = s.scope || "all";
-        hcSearch(Number(s.min_score ?? 40) === 0 ? "all" : "rel", true);
+        hcSearch(modeSel.value, true);
       };
       const btnDel = document.createElement("button");
       btnDel.className = "btn btn-ghost"; btnDel.style.cssText = "padding:3px 8px;font-size:12px;color:#f87171;"; btnDel.textContent = "删除";
@@ -1156,14 +1212,45 @@ async function hcOpenSnapModal() {
           hcOpenSnapModal();
         } catch (err) { toast(`删除失败: ${err.message}`, 4000); }
       };
-      ops.append(btnView, btnRe, btnDel);
+      ops.append(modeSel, btnView, btnRe, btnDel);
       row.append(info, ops);
-      row.onclick = () => hcLoadSnapshotById(s.id);
+      row.onclick = () => hcLoadSnapshotById(s.id, modeSel.value);
       listEl.appendChild(row);
     }
   } catch (e) {
     sumEl.textContent = `加载失败: ${e.message}`;
   }
+}
+
+function hcCleanSearchTitle(raw) {
+  let s = String(raw || "").trim();
+  if (!s) return "";
+  // 去掉括号内的营销/预售/清晰度标签
+  const noParen = s.replace(/[（\(\[【][^）\)\]】]*(?:预售|火爆|抢先|完结|更新|全\d+集|高清|蓝光|4K|1080P?|HD|国语|中字|未删减|纯净|完整|合集)[^）\)\]】]*[）\)\]】]/gi, " ").trim();
+  if (noParen.length >= 2) s = noParen;
+  // 去掉尾部季/部后缀，保留核心剧名
+  const noSeason = s
+    .replace(/\s*(?:第\s*[零〇一二两三四五六七八九十百\d]+\s*[季部]|Season\s*\d+|\bS\d{1,2}\b).*$/i, "")
+    .replace(/\s*(?:[1-9]|[12]\d|30)\s*[:：\-—·].*$/, "")
+    .trim();
+  if (noSeason.length >= 2) s = noSeason;
+  // 去掉结尾多余标点
+  s = s.replace(/[\s·\-_:：!！?？，,。]+$/g, "").trim();
+  return s || String(raw || "").trim();
+}
+
+function hcQuickSearchTitle(rawTitle) {
+  const kw = hcCleanSearchTitle(rawTitle);
+  if (!kw) return toast("无法提取搜索关键词");
+  const kwEl = $("hcSearchKw");
+  const scopeEl = $("hcSearchScope");
+  if (kwEl) kwEl.value = kw;
+  if (scopeEl) scopeEl.value = "all";
+  if (kwEl && typeof kwEl.scrollIntoView === "function") {
+    kwEl.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+  toast(`正在全源搜索：${kw}`);
+  hcSearch();
 }
 
 async function hcSearch(overrideMode, forceLive = false) {
@@ -1174,21 +1261,25 @@ async function hcSearch(overrideMode, forceLive = false) {
   if (scope === "single") { if (!state.hc.curPid) return toast("请先选择组件"); pids = [state.hc.curPid]; }
   else if (scope === "multi") { pids = Array.from(state.hc.multi); if (!pids.length) return toast("请先勾选组件"); }
   const filterEl = $("hcSearchRelFilter");
-  const mode = overrideMode || (filterEl ? filterEl.value : "rel");
-  const minScore = mode === "all" ? 0 : 40;
-  // 非强制实时搜索时，优先命中后端已保存的同条件快照（秒开，不重复扫上游）
+  const mode = (typeof overrideMode === "string" && (overrideMode === "exact" || overrideMode === "rel" || overrideMode === "all"))
+    ? overrideMode
+    : hcGetDefaultRelMode();
+  hcSetDefaultRelMode(mode, false);
+  // 搜索速度与匹配度无关（瓶颈在上游组件并发请求），统一按 min_score=0 拉回全量并打分保存，前端即时切换匹配度无需重搜
+  const minScore = 0;
+  // 非强制实时搜索时，优先命中后端已保存的同条件快照（秒开，优先完整快照）
   if (!forceLive) {
     try {
       const r = await api(`${HC_API}/search/snapshots`);
       const pKey = pids.slice().sort().join(",");
-      const match = (r.snapshots || []).find((s) =>
+      const candidates = (r.snapshots || []).filter((s) =>
         String(s.keyword || "").trim().toLowerCase() === kw.toLowerCase()
         && s.scope === scope
         && (s.provider_ids || []).slice().sort().join(",") === pKey
-        && Number(s.min_score ?? 40) === minScore
       );
+      const match = candidates.find((s) => Number(s.min_score ?? 40) === 0) || candidates[0];
       if (match) {
-        const ok = await hcLoadSnapshotById(match.id);
+        const ok = await hcLoadSnapshotById(match.id, mode);
         if (ok) return;
       }
     } catch {}
@@ -1208,11 +1299,8 @@ async function hcSearch(overrideMode, forceLive = false) {
   if (filterEl) {
     filterEl.onchange = () => {
       const next = filterEl.value;
-      if (next === "all" && state.hc.lastSearchMinScore > 0) {
-        hcSearch("all", true);
-      } else {
-        hcApplySearchView();
-      }
+      hcSetDefaultRelMode(next, true);
+      hcApplySearchView();
     };
   }
   state.hc.lastSearchMinScore = minScore;
@@ -2247,7 +2335,18 @@ function bindEvents() {
       }
     };
   }
-  $("hcSearchBtn").onclick = hcSearch;
+  $("hcSearchBtn").onclick = () => hcSearch();
+  if ($("hcSearchRelDefault")) {
+    $("hcSearchRelDefault").value = hcGetDefaultRelMode();
+    $("hcSearchRelDefault").onchange = () => {
+      const next = hcSetDefaultRelMode($("hcSearchRelDefault").value, true);
+      toast(`默认匹配度已设为：${next === "exact" ? "仅完整匹配" : next === "rel" ? "隐藏低相关" : "显示全部"}`);
+      if (state.hc.searchMode) {
+        hcSyncRelFilterNotice(next);
+        hcApplySearchView();
+      }
+    };
+  }
   $("hcSearchKw").onkeydown = (e) => { if (e.key === "Enter") hcSearch(); };
   if ($("hcSnapBtn")) $("hcSnapBtn").onclick = () => hcOpenSnapModal();
   $("hcExitSearchBtn").onclick = () => {
@@ -4320,6 +4419,13 @@ async function hcOpenPlayerModal(item) {
 
   // 绑定控制按钮
   $("hcpCloseBtn").onclick = _hcpCloseModal;
+  if ($("hcpSearchSameBtn")) {
+    $("hcpSearchSameBtn").onclick = () => {
+      const t = (hcpState.item && hcpState.item.title) || item.title || "";
+      _hcpCloseModal();
+      hcQuickSearchTitle(t);
+    };
+  }
   modal.onclick = (e) => { if (e.target === modal) _hcpCloseModal(); };
   $("hcpPrevBtn").onclick = () => { if (hcpState.curEpIdx > 0) _hcpPlayEpisode(hcpState.curEpIdx - 1, 0); };
   $("hcpNextBtn").onclick = () => { if (hcpState.curEpIdx + 1 < hcpState.episodes.length) _hcpPlayEpisode(hcpState.curEpIdx + 1, 0); };

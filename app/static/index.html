@@ -68,6 +68,11 @@
           <option value="multi">多选组件 (0)</option>
           <option value="all">全部后端组件</option>
         </select>
+        <select id="hcSearchRelDefault" title="默认匹配度（修改后自动保存为默认）" style="max-width:128px;">
+          <option value="exact" selected>仅完整匹配</option>
+          <option value="rel">隐藏低相关</option>
+          <option value="all">显示全部</option>
+        </select>
         <button id="hcSearchBtn" class="btn btn-primary">搜索影片</button>
         <button id="hcSnapBtn" class="btn btn-ghost" title="查看、恢复或管理已保存的搜索结果快照">快照</button>
         <button id="hcExitSearchBtn" class="btn btn-ghost hidden">返回分类</button>
@@ -78,9 +83,9 @@
           <div id="hcSearchProgText" class="pb-text" style="flex:1 1 auto;min-width:180px;"></div>
           <div class="row-gap" style="gap:6px;flex:0 0 auto;">
             <button id="hcResearchBtn" class="btn btn-ghost hidden" style="padding:2px 8px;font-size:12px;" title="忽略快照，重新实时搜索">重新实时搜索</button>
-            <select id="hcSearchRelFilter" style="padding:2px 6px;font-size:12px;flex:0 0 auto;" title="按标题相关度筛选与排序">
-              <option value="rel" selected>隐藏低相关（按相关度排）</option>
-              <option value="exact">仅完整匹配</option>
+            <select id="hcSearchRelFilter" style="padding:2px 6px;font-size:12px;flex:0 0 auto;" title="按标题相关度筛选与排序（切换即时生效，不重新搜索）">
+              <option value="exact" selected>仅完整匹配</option>
+              <option value="rel">隐藏低相关（按相关度排）</option>
               <option value="all">显示全部（含低相关）</option>
             </select>
           </div>
@@ -1375,7 +1380,10 @@
           <div id="hcpTitle" class="hcp-title">在线播放</div>
           <div id="hcpSub" class="muted" style="font-size:12px">正在加载选集...</div>
         </div>
-        <button id="hcpCloseBtn" class="btn btn-ghost btn-sm">关闭</button>
+        <div class="row-gap" style="flex:0 0 auto">
+          <button id="hcpSearchSameBtn" class="btn btn-secondary btn-sm" title="关闭播放器并跨源搜索同名影片">🔍 搜同名换源</button>
+          <button id="hcpCloseBtn" class="btn btn-ghost btn-sm">关闭</button>
+        </div>
       </div>
       <div class="hcp-video-wrap">
         <video id="hcpVideo" controls playsinline preload="metadata"></video>
