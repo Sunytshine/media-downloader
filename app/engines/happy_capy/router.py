@@ -50,6 +50,63 @@ class SearchRequest(BaseModel):
     provider_ids: list[str] = Field(default_factory=list)
     page: int = 1
     include_live: bool = False
+    min_score: int = 40
+
+
+def _search_norm(text: str) -> str:
+    import re
+    return re.sub(r"[\s·\-_:：,，.。!！?？\(\)（）\[\]【】'\"“”‘’/\\|]+", "", str(text or "")).lower()
+
+
+def _search_relevance_score(keyword: str, title: str) -> int:
+    """计算搜索关键词与影片标题的相关度得分（0~100），用于降噪与排序。"""
+    from .cross_dup import normalize_show_title
+
+    kw_raw = str(keyword or "").strip()
+    t_raw = str(title or "").strip()
+    if not kw_raw or not t_raw:
+        return 0
+    kn = _search_norm(kw_raw)
+    tn = _search_norm(t_raw)
+    if not kn or not tn:
+        return 0
+
+    # 完全一致（或去掉括号副标题/季数后完全一致）
+    kb = normalize_show_title(kw_raw) or kn
+    tb = normalize_show_title(t_raw) or tn
+    if kn == tn or (len(kb) >= 2 and kb == tb):
+        return 100
+
+    # 连续子串完整包含
+    if kn in tn or (len(kb) >= 2 and kb in tb):
+        return 90 if len(kn) >= 2 else 60
+
+    # 多词（空格分隔）命中度
+    parts = [_search_norm(p) for p in kw_raw.split() if _search_norm(p)]
+    if len(parts) >= 2:
+        hit_cnt = sum(1 for p in parts if p in tn)
+        if hit_cnt == len(parts):
+            return 85
+        if hit_cnt > 0:
+            return int(40 + 35 * (hit_cnt / len(parts)))
+
+    # 较长关键词（>=4字）：用 2-gram 重合率衡量，过滤孤立单字或单个2字撞车（如“一品布衣”命中“一品官”）
+    if len(kn) >= 4:
+        k_bg = {kn[i:i + 2] for i in range(len(kn) - 1)}
+        hit_bg = sum(1 for bg in k_bg if bg in tn)
+        if hit_bg < 2:
+            return 0
+        ratio = hit_bg / len(k_bg)
+        if ratio >= 0.7:
+            return int(72 + 12 * ratio)
+        return int(48 + 20 * ratio)
+
+    # 2~3 字短词：完整包含已在上方返回 90；允许 3 字词命中连续 2 字
+    if len(kn) == 3:
+        if kn[:2] in tn or kn[1:] in tn:
+            return 45
+
+    return 0
 
 
 class BatchEnqueueItem(BaseModel):
@@ -144,6 +201,31 @@ def _maybe_decode_base64_img(data: bytes, ctype: str) -> tuple[bytes, str]:
     return data, ctype
 
 
+def _transcode_heic_to_jpeg(data: bytes) -> bytes | None:
+    """使用 ffmpeg 将 HEIC/HEIF 图片字节转为标准 JPEG（临时文件支持 seek）。"""
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    if not data or len(data) < 32:
+        return None
+    try:
+        with tempfile.TemporaryDirectory(prefix="hc_heic_") as td:
+            src = Path(td) / "in.heic"
+            dst = Path(td) / "out.jpg"
+            src.write_bytes(data)
+            proc = subprocess.run(
+                ["ffmpeg", "-y", "-v", "error", "-i", str(src), "-frames:v", "1", "-f", "image2", "-q:v", "3", str(dst)],
+                capture_output=True,
+                timeout=12,
+            )
+            if proc.returncode == 0 and dst.exists() and dst.stat().st_size > 256:
+                return dst.read_bytes()
+    except Exception:
+        pass
+    return None
+
+
 @router.get("/cover")
 async def proxy_hc_cover(
     url: str = Query(..., min_length=8, max_length=2048),
@@ -198,6 +280,16 @@ async def proxy_hc_cover(
                     raise HTTPException(status_code=400, detail="封面过大")
                 dec_data, dec_ct = _maybe_decode_base64_img(raw_data, raw_ct)
                 final_ct = _sniff_img_ctype(dec_data, dec_ct)
+                # Chrome/Edge 原生不支持 HEIC/HEIF 封面，自动在后台线程池用 ffmpeg 转为标准 JPEG 并缓存
+                is_heic = (
+                    final_ct in ("image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence")
+                    or (len(dec_data) >= 12 and dec_data[4:8] == b"ftyp" and dec_data[8:12] in (b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1"))
+                )
+                if is_heic:
+                    jpg_data = await asyncio.to_thread(_transcode_heic_to_jpeg, dec_data)
+                    if jpg_data:
+                        dec_data = jpg_data
+                        final_ct = "image/jpeg"
                 if len(dec_data) > 64:
                     _HC_COVER_CACHE[u] = (now, final_ct, dec_data)
                     _HC_COVER_CACHE.move_to_end(u)
@@ -946,7 +1038,16 @@ async def search_stream(req: SearchRequest) -> StreamingResponse:
     cross_idx = build_cross_index(done_map, pt_map)
     active_keys = get_active_keys()
 
+    min_score = max(0, min(100, int(req.min_score or 0)))
+    scope_label = (
+        "全部后端组件" if req.scope == "all"
+        else (f"多选 {len(targets)} 个组件" if req.scope == "multi" else str(targets[0].get("title") or targets[0]["id"]))
+    )
+
     async def gen():
+        all_kept: list[dict[str, Any]] = []
+        total_filtered_low = 0
+        total_provs = len(targets)
         async for line in client.stream_search(
             targets,
             keyword=keyword,
@@ -956,13 +1057,79 @@ async def search_stream(req: SearchRequest) -> StreamingResponse:
         ):
             obj = json.loads(line)
             if obj.get("type") == "result":
-                for it in obj.get("items") or []:
+                raw_items = obj.get("items") or []
+                kept: list[dict[str, Any]] = []
+                filtered_low = 0
+                for it in raw_items:
+                    score = _search_relevance_score(keyword, str(it.get("title") or ""))
+                    it["search_score"] = score
+                    if min_score > 0 and score < min_score:
+                        filtered_low += 1
+                        continue
                     _annotate_item_status(it, done_map, active_keys, cross_index=cross_idx)
+                    kept.append(it)
+                kept.sort(key=lambda x: -int(x.get("search_score") or 0))
+                all_kept.extend(kept)
+                total_filtered_low += filtered_low
+                obj["items"] = kept
+                obj["filtered_low_rel"] = filtered_low
+                yield json.dumps(obj, ensure_ascii=False) + "\n"
+            elif obj.get("type") == "done":
+                if all_kept:
+                    all_kept.sort(key=lambda x: -int(x.get("search_score") or 0))
+                    f_note = f"（已过滤低相关 {total_filtered_low} 条）" if total_filtered_low else ""
+                    done_txt = f"搜索完成（{total_provs} 个组件），命中 {len(all_kept)} 条{f_note}"
+                    from .db import save_search_snapshot
+                    try:
+                        snap_id = await asyncio.to_thread(
+                            save_search_snapshot,
+                            keyword,
+                            req.scope,
+                            [t["id"] for t in targets],
+                            scope_label,
+                            min_score,
+                            all_kept,
+                            total_filtered_low,
+                            total_provs,
+                            done_txt,
+                        )
+                        obj["snapshot_id"] = snap_id
+                    except Exception:
+                        pass
                 yield json.dumps(obj, ensure_ascii=False) + "\n"
             else:
                 yield line
 
     return StreamingResponse(gen(), media_type="application/x-ndjson")
+
+
+@router.get("/search/snapshots")
+async def api_list_search_snapshots() -> dict[str, Any]:
+    from .db import list_search_snapshots
+    return await asyncio.to_thread(list_search_snapshots)
+
+
+@router.get("/search/snapshots/{snap_id}")
+async def api_get_search_snapshot(snap_id: int) -> dict[str, Any]:
+    from .db import get_search_snapshot
+    snap = await asyncio.to_thread(get_search_snapshot, snap_id)
+    if not snap:
+        raise HTTPException(status_code=404, detail="快照不存在")
+    return snap
+
+
+@router.delete("/search/snapshots/{snap_id}")
+async def api_delete_search_snapshot(snap_id: int) -> dict[str, Any]:
+    from .db import delete_search_snapshot
+    ok = await asyncio.to_thread(delete_search_snapshot, snap_id)
+    return {"ok": ok}
+
+
+@router.delete("/search/snapshots")
+async def api_clear_search_snapshots() -> dict[str, Any]:
+    from .db import clear_search_snapshots
+    deleted = await asyncio.to_thread(clear_search_snapshots)
+    return {"ok": True, "deleted": deleted}
 
 
 @router.get("/episodes")

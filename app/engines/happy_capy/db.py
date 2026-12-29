@@ -91,6 +91,24 @@ def init_db() -> None:
                     use_proxy INTEGER DEFAULT 0,
                     updated_at INTEGER NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS search_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    snap_key TEXT NOT NULL UNIQUE,
+                    keyword TEXT NOT NULL,
+                    scope TEXT NOT NULL DEFAULT 'all',
+                    provider_ids TEXT NOT NULL DEFAULT '[]',
+                    scope_label TEXT NOT NULL DEFAULT '',
+                    min_score INTEGER DEFAULT 40,
+                    item_count INTEGER DEFAULT 0,
+                    filtered_low INTEGER DEFAULT 0,
+                    total_provs INTEGER DEFAULT 0,
+                    status_text TEXT DEFAULT '',
+                    items_json TEXT NOT NULL DEFAULT '[]',
+                    size_bytes INTEGER DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
                 """
             )
             # 兼容旧库：自动补齐追更所需的新字段
@@ -640,3 +658,170 @@ def get_stats() -> dict[str, int]:
             return counts
         finally:
             conn.close()
+
+
+def _make_snap_key(keyword: str, scope: str, provider_ids: list[str], min_score: int) -> str:
+    pids = ",".join(sorted(str(x) for x in (provider_ids or [])))
+    return f"{str(keyword or '').strip().lower()}|{scope}|{pids}|{int(min_score or 0)}"
+
+
+def save_search_snapshot(
+    keyword: str,
+    scope: str,
+    provider_ids: list[str],
+    scope_label: str,
+    min_score: int,
+    items: list[dict[str, Any]],
+    filtered_low: int,
+    total_provs: int,
+    status_text: str,
+) -> int:
+    """保存或更新一条永久搜索快照（仅存文本元数据，单条约数十 KB）。"""
+    now = int(time.time())
+    kw = str(keyword or "").strip()
+    if not kw or not items:
+        return 0
+    pids_sorted = sorted(str(x) for x in (provider_ids or []))
+    snap_key = _make_snap_key(kw, scope, pids_sorted, min_score)
+    items_json = json.dumps(items, ensure_ascii=False)
+    size_bytes = len(items_json.encode("utf-8"))
+    with _LOCK:
+        conn = _connect()
+        try:
+            conn.execute(
+                """
+                INSERT INTO search_snapshots (
+                    snap_key, keyword, scope, provider_ids, scope_label, min_score,
+                    item_count, filtered_low, total_provs, status_text, items_json,
+                    size_bytes, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(snap_key) DO UPDATE SET
+                    scope_label = excluded.scope_label,
+                    item_count = excluded.item_count,
+                    filtered_low = excluded.filtered_low,
+                    total_provs = excluded.total_provs,
+                    status_text = excluded.status_text,
+                    items_json = excluded.items_json,
+                    size_bytes = excluded.size_bytes,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    snap_key, kw, scope, json.dumps(pids_sorted, ensure_ascii=False),
+                    scope_label, int(min_score or 0), len(items), int(filtered_low or 0),
+                    int(total_provs or 0), status_text, items_json, size_bytes, now, now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT id FROM search_snapshots WHERE snap_key = ?", (snap_key,)
+            ).fetchone()
+            conn.commit()
+            return int(row["id"]) if row else 0
+        finally:
+            conn.close()
+
+
+def list_search_snapshots(limit: int = 200) -> dict[str, Any]:
+    """返回搜索快照目录列表（不含大 JSON 正文）及总占用空间。"""
+    with _LOCK:
+        conn = _connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT id, keyword, scope, provider_ids, scope_label, min_score,
+                       item_count, filtered_low, total_provs, status_text,
+                       size_bytes, created_at, updated_at
+                FROM search_snapshots
+                ORDER BY updated_at DESC
+                LIMIT ?
+                """,
+                (max(1, min(500, int(limit or 200))),),
+            ).fetchall()
+            tot_row = conn.execute(
+                "SELECT COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS sz FROM search_snapshots"
+            ).fetchone()
+            items = []
+            for r in rows:
+                d = dict(r)
+                try:
+                    d["provider_ids"] = json.loads(d.get("provider_ids") or "[]")
+                except Exception:
+                    d["provider_ids"] = []
+                d["size_kb"] = round(int(d.get("size_bytes") or 0) / 1024.0, 1)
+                items.append(d)
+            total_bytes = int(tot_row["sz"] or 0) if tot_row else 0
+            return {
+                "snapshots": items,
+                "count": int(tot_row["cnt"] or 0) if tot_row else len(items),
+                "total_size_kb": round(total_bytes / 1024.0, 1),
+            }
+        finally:
+            conn.close()
+
+
+def get_search_snapshot(snap_id: int) -> dict[str, Any] | None:
+    """按 ID 读取某条快照完整结果。"""
+    with _LOCK:
+        conn = _connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM search_snapshots WHERE id = ?", (int(snap_id),)
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            try:
+                d["provider_ids"] = json.loads(d.get("provider_ids") or "[]")
+            except Exception:
+                d["provider_ids"] = []
+            try:
+                d["items"] = json.loads(d.pop("items_json", "[]") or "[]")
+            except Exception:
+                d["items"] = []
+            d["size_kb"] = round(int(d.get("size_bytes") or 0) / 1024.0, 1)
+            return d
+        finally:
+            conn.close()
+
+
+def find_search_snapshot(
+    keyword: str, scope: str, provider_ids: list[str], min_score: int
+) -> dict[str, Any] | None:
+    """按条件精确查找已有快照（不含正文则先查元数据，命中直接返回完整数据）。"""
+    snap_key = _make_snap_key(keyword, scope, provider_ids, min_score)
+    with _LOCK:
+        conn = _connect()
+        try:
+            row = conn.execute(
+                "SELECT id FROM search_snapshots WHERE snap_key = ?", (snap_key,)
+            ).fetchone()
+            if not row:
+                return None
+            sid = int(row["id"])
+        finally:
+            conn.close()
+    return get_search_snapshot(sid)
+
+
+def delete_search_snapshot(snap_id: int) -> bool:
+    """删除单条搜索快照。"""
+    with _LOCK:
+        conn = _connect()
+        try:
+            cur = conn.execute("DELETE FROM search_snapshots WHERE id = ?", (int(snap_id),))
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
+
+
+def clear_search_snapshots() -> int:
+    """清空全部搜索快照。"""
+    with _LOCK:
+        conn = _connect()
+        try:
+            cur = conn.execute("DELETE FROM search_snapshots")
+            conn.commit()
+            return int(cur.rowcount or 0)
+        finally:
+            conn.close()
+

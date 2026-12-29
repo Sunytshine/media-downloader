@@ -69,11 +69,22 @@
           <option value="all">全部后端组件</option>
         </select>
         <button id="hcSearchBtn" class="btn btn-primary">搜索影片</button>
+        <button id="hcSnapBtn" class="btn btn-ghost" title="查看、恢复或管理已保存的搜索结果快照">快照</button>
         <button id="hcExitSearchBtn" class="btn btn-ghost hidden">返回分类</button>
       </div>
 
       <div id="hcSearchProg" class="progress-banner hidden">
-        <div id="hcSearchProgText" class="pb-text"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div id="hcSearchProgText" class="pb-text" style="flex:1 1 auto;min-width:180px;"></div>
+          <div class="row-gap" style="gap:6px;flex:0 0 auto;">
+            <button id="hcResearchBtn" class="btn btn-ghost hidden" style="padding:2px 8px;font-size:12px;" title="忽略快照，重新实时搜索">重新实时搜索</button>
+            <select id="hcSearchRelFilter" style="padding:2px 6px;font-size:12px;flex:0 0 auto;" title="按标题相关度筛选与排序">
+              <option value="rel" selected>隐藏低相关（按相关度排）</option>
+              <option value="exact">仅完整匹配</option>
+              <option value="all">显示全部（含低相关）</option>
+            </select>
+          </div>
+        </div>
         <div class="pb-track"><div id="hcSearchProgFill" class="pb-fill"></div></div>
       </div>
 
@@ -1414,5 +1425,21 @@
   <div id="toast" class="toast hidden"></div>
   <script src="/static/hls.min.js?v=1.5.18"></script>
   <script src="/static/app.js?v=1.48"></script>
+<div id="hcSnapModal" class="modal hidden">
+  <div class="modal-card" style="max-width:680px;width:94vw;">
+    <div class="modal-head">
+      <strong>搜索快照目录</strong>
+      <button id="hcSnapCloseBtn" class="btn btn-ghost" style="padding:2px 8px;">关闭</button>
+    </div>
+    <div class="modal-body">
+      <div class="row-gap" style="justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;">
+        <span id="hcSnapSummary" class="muted" style="font-size:12px;">加载中...</span>
+        <button id="hcSnapClearAllBtn" class="btn btn-ghost" style="padding:3px 10px;font-size:12px;color:#f87171;">清空全部</button>
+      </div>
+      <div id="hcSnapList" style="display:flex;flex-direction:column;gap:8px;max-height:58vh;overflow:auto;"></div>
+    </div>
+  </div>
+</div>
+
 </body>
 </html>
