@@ -9,6 +9,7 @@ from app.core.config import (
     HC_CONFIG_DIR,
     HC_DOWNLOAD_DIR,
     derive_backend_base,
+    extract_backend_token,
     load_global_settings,
     save_global_settings,
 )
@@ -53,6 +54,7 @@ __all__ = [
     "DEFAULT_PROXY_URL",
     "DEFAULT_WIDGETS_URL",
     "derive_backend_base",
+    "extract_backend_token",
     "ensure_dirs",
     "load_settings",
     "save_settings",

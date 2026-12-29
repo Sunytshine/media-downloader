@@ -193,14 +193,43 @@ def save_global_settings(updates: dict[str, Any]) -> dict[str, Any]:
     return _mask_settings(cur)
 
 
+def extract_backend_token(url: str) -> str:
+    """从 Happy Capy 组件/订阅地址中提取鉴权 token（兼容 token / access_token / api_key / key）。"""
+    from urllib.parse import parse_qs, urlsplit
+
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    if not raw.startswith(("http://", "https://")):
+        raw = "http://" + raw
+    qs = parse_qs(urlsplit(raw).query)
+    for k in ("token", "access_token", "api_key", "key"):
+        vals = qs.get(k)
+        if vals and vals[0].strip():
+            return vals[0].strip()
+    return ""
+
+
 def derive_backend_base(url: str) -> str:
-    raw = (url or "").strip().rstrip("/")
+    """从订阅地址或单组件地址中提取干净的 Happy Capy 后端根地址（自动剥离 query token 与 /widgets/*.js）。"""
+    import re
+    from urllib.parse import urlsplit, urlunsplit
+
+    raw = (url or "").strip()
     if not raw:
         raw = DEFAULT_WIDGETS_URL
     if not raw.startswith(("http://", "https://")):
         raw = "http://" + raw
-    for suffix in ("/widgets.json", "/widgets.rex", "/api/v1/providers"):
-        if raw.lower().endswith(suffix):
-            raw = raw[: -len(suffix)]
+    parts = urlsplit(raw)
+    path = (parts.path or "").rstrip("/")
+    low = path.lower()
+    for suffix in ("/widgets.json", "/widgets.rex", "/api/v1/providers", "/api/v1"):
+        if low.endswith(suffix):
+            path = path[: -len(suffix)]
             break
-    return raw.rstrip("/")
+    else:
+        # 兼容单组件地址，如 /widgets/hongguo.js?token=...
+        m = re.match(r"^(.*?)/widgets/[^/]+\.(?:js|mjs)$", path, flags=re.IGNORECASE)
+        if m:
+            path = m.group(1)
+    return urlunsplit((parts.scheme, parts.netloc, path.rstrip("/"), "", "")).rstrip("/")

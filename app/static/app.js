@@ -4542,28 +4542,41 @@ function _hcpApplyCtrlPrefTooltips() {
   if ($("hcpFwdBtn")) $("hcpFwdBtn").title = `快进 ${p.seekStep} 秒（→）`;
 }
 
+function _hcpFmtVol(vol, muted) {
+  if (muted || vol < 0.0001) return "已静音";
+  const pct = vol * 100;
+  if (pct >= 1) return `音量 ${Math.round(pct)}%`;
+  return `音量 ${Math.max(0.01, pct).toFixed(2)}%`;
+}
+
 function _hcpAdjustVolume(dir) {
   const vv = $("hcpVideo");
   if (!vv) return;
   const p = _hcpGetCtrlPrefs();
-  let nextVol = vv.volume;
+  let nextVol = vv.muted ? 0 : vv.volume;
   if (dir > 0) vv.muted = false;
   if (p.volMode === "pct") {
     const ratio = p.volPct / 100;
     if (dir > 0) {
-      nextVol = vv.volume <= 0.01 ? Math.max(0.05, ratio * 0.25) : vv.volume * (1 + ratio);
+      nextVol = nextVol < 0.0001 ? 0.01 : nextVol * (1 + ratio);
     } else {
-      nextVol = vv.volume * (1 - ratio);
-      if (nextVol < 0.005) nextVol = 0;
+      nextVol = nextVol * (1 - ratio);
     }
   } else {
     const delta = (p.volFixed / 100) * (dir > 0 ? 1 : -1);
-    nextVol = vv.volume + delta;
+    nextVol = nextVol + delta;
   }
-  vv.volume = Math.max(0, Math.min(1, Math.round(nextVol * 100) / 100));
+  if (nextVol < 0.0001) {
+    vv.volume = 0;
+    vv.muted = true;
+  } else {
+    // 保留完整浮点精度（最低 0.0001 即 0.01%），防止任何百分比衰减在边界被四舍五入卡住；不影响滑块手动拖动
+    vv.volume = Math.max(0.0001, Math.min(1, nextVol));
+    if (dir > 0) vv.muted = false;
+  }
   _hcpSyncMuteBtn();
   _hcpUpdateOsc();
-  _hcpShowHud(`音量 ${Math.round(vv.volume * 100)}%`);
+  _hcpShowHud(_hcpFmtVol(vv.volume, vv.muted));
 }
 
 function _hcpShowPrefsPanel() {
@@ -4579,7 +4592,7 @@ function _hcpShowPrefsPanel() {
         <span><input id="hcpPrefSeekShift" type="number" min="1" max="600" value="${p.seekShiftStep}" style="width:68px;padding:3px 6px;text-align:right;"> 秒</span>
       </label>
       <label class="hcp-info-row" style="align-items:center;">
-        <span>音量调节模式</span>
+        <span>音量调节模式（↑ / ↓）</span>
         <select id="hcpPrefVolMode" style="padding:3px 6px;">
           <option value="fixed" ${p.volMode === "fixed" ? "selected" : ""}>固定值（加减）</option>
           <option value="pct" ${p.volMode === "pct" ? "selected" : ""}>按百分比（增减）</option>

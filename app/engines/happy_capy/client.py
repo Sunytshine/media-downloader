@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 import httpx
 
-from .config import derive_backend_base
+from .config import derive_backend_base, extract_backend_token
 from .extras import (
     HUANGGUO_ID,
     MISSAV_ID,
@@ -37,15 +37,22 @@ class HappyCapyClient:
 
     def __init__(self, widgets_or_base_url: str, timeout: float = 15.0) -> None:
         self.base_url = derive_backend_base(widgets_or_base_url)
+        self.token = extract_backend_token(widgets_or_base_url)
         self.timeout = timeout
 
     def _make_client(self, timeout: float | None = None) -> httpx.AsyncClient:
         # 代理跟随后端：直接访问局域网内的 Happy Capy 容器，不强制叠加外部代理
+        headers = {"User-Agent": "HappyCapyDownloader/1.0"}
+        params: dict[str, str] | None = None
+        if self.token:
+            params = {"token": self.token}
+            headers["X-Token"] = self.token
         return httpx.AsyncClient(
             timeout=httpx.Timeout(timeout or self.timeout),
             follow_redirects=True,
             trust_env=False,
-            headers={"User-Agent": "HappyCapyDownloader/1.0"},
+            headers=headers,
+            params=params,
         )
 
     async def fetch_providers(self) -> list[dict[str, Any]]:
@@ -96,6 +103,9 @@ class HappyCapyClient:
         poster = str(raw.get("posterUrl") or raw.get("posterPath") or "")
         if poster.startswith("/"):
             poster = f"{self.base_url}{poster}"
+            if self.token and "token=" not in poster:
+                sep = "&" if "?" in poster else "?"
+                poster = f"{poster}{sep}token={quote(self.token, safe='')}"
         return {
             "provider_id": provider_id,
             "provider_title": provider_title,
