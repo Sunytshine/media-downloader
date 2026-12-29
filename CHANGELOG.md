@@ -1,0 +1,25 @@
+# 更新记录
+
+本仓库为 [blusky0/media-downloader](https://github.com/blusky0/media-downloader) 的 fork，镜像由 GitHub Actions 自动构建并推送到 `ghcr.io/sunytshine/media-downloader`（`latest` + 短 SHA 标签，linux/amd64、linux/arm64）。
+
+## v2.13（2026-12-29，fork）
+
+基于上游 v2.12。
+
+- 修复 Happy Capy 整剧只下载第 1 集：`_mark_rec_episodes` 改用集名（`episode_title`）判断推荐视频。此前 `get_all_episodes` 每集的 `title` 都是剧名，长剧第 2 集起被全误判为推荐并剔除（实测 121 集短剧只下 1 集）；downloader 调用处同步修正。
+- 修复 nfo 没有简介：详情接口的 `description` 一路传到 `write_hc_series_nfo`，`tvshow.nfo` 的 `<plot>`/`<outline>` 写真实简介，已有占位简介的 nfo 会被自动刷新；`write_hc_movie_nfo` 同步支持 plot 参数。
+- 全集下载复用单集模式已下载的 `E01.mp4`（自动改名为 `E001.mp4`），避免重复下载和按季合并时重复一集。
+- 抖音 nfo 把作品描述（desc）作为简介写入，不再用源链接占位。
+- 新增回归测试 `tests/test_happy_capy_regressions.py`：长剧集数过滤、真推荐标记、token 注入不冲掉 category/page 参数（分类 422 上游 v2.12 已修）、nfo 简介写入与刷新。
+- README 镜像地址改为本 fork 的 GHCR 地址，版本号更新为 v2.13。
+
+## v2.12（2026-12-29，上游）
+
+- 修复 httpx 0.28+ 客户端级 `params` 吞掉 URL 自带 query 参数导致分类/搜索 422。
+- 报错信息脱敏 token。
+- 后台搜索让路与 PC 硬编节点接入。
+
+## v2.02（2026-12-29，上游）
+
+- 兼容带 token 的 HappyCapy 单组件地址。
+- 修复小数音量衰减与快捷键标签。

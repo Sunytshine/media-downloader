@@ -2,7 +2,17 @@
 
 插件化多引擎 NAS 媒体下载、在线观看与有声书归档中心（FastAPI + 响应式前端，PC / 手机自适应）。
 
-当前版本：**`v1.83`**
+当前版本：**`v2.13`**（Sunytshine fork，基于上游 blusky0/media-downloader v2.12）
+
+> 本 fork 由 GitHub Actions 自动构建多架构镜像（linux/amd64、linux/arm64）并推送到 GHCR，推送到 `main` 即触发。更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+## v2.13 更新说明（2026-12-29）
+
+- 修复 Happy Capy 整剧只下载第 1 集：剔除推荐视频时改用集名判断，不再把长剧第 2 集起误判为推荐（实测 121 集短剧此前只下 1 集）。
+- 修复 nfo 没有简介：详情接口的 `description` 写入 `tvshow.nfo` 的 plot/outline，已有占位简介的 nfo 会自动刷新。
+- 全集下载复用单集模式已下载的 E01.mp4（自动改名为 E001.mp4），避免重复下载与按季合并重复。
+- 抖音 nfo 把作品描述作为简介写入，不再用源链接占位。
+- 新增回归测试 `tests/test_happy_capy_regressions.py`（含分类页 token 参数保留，上游 v2.12 已修复 422）。
 
 ## 主要功能
 
@@ -17,14 +27,14 @@
 
 ## 快速开始
 
-支持 `linux/amd64` 与 `linux/arm64`，镜像地址：**`ghcr.io/blusky0/media-downloader:latest`**。
+支持 `linux/amd64` 与 `linux/arm64`，镜像地址：**`ghcr.io/sunytshine/media-downloader:latest`**（上游原版：`ghcr.io/blusky0/media-downloader:latest`）。
 
 将以下内容保存为 `docker-compose.yml`（按需修改挂载目录与可选环境变量）：
 
 ```yaml
 services:
   media-downloader:
-    image: ghcr.io/blusky0/media-downloader:latest
+    image: ghcr.io/sunytshine/media-downloader:latest
     container_name: media-downloader
     restart: always
     ports:
