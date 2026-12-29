@@ -657,6 +657,7 @@ function hcOpenCrossCompareModal(item, match) {
       remote_item_id: item.item_id,
       local_eps: locEps,
       remote_eps: remEps,
+      remote_remark: item.remark || "",
       include_dhash: true,
     }),
   }).then((res) => {

@@ -164,14 +164,30 @@ def _ffprobe_info(
         return None
 
 
+def _resolve_best_remote_eps(remote_eps: int, remote_remark: str, info_eps: int) -> int:
+    """结合列表 remark 与详情流返回集数，规避七猫翻倍虚报(如36 vs 18)和黄豆单集兜底(如1 vs 21)。"""
+    rm_eps = extract_ep_count_from_remark(remote_remark)
+    if rm_eps > 0:
+        if info_eps <= 0:
+            return rm_eps
+        # 典型脏数据：七猫翻倍(info=36, remark=18) 或 黄豆只返回首集(info=1, remark=21)
+        if info_eps > rm_eps * 1.4 or (info_eps == 1 and rm_eps > 1):
+            return rm_eps
+        return max(rm_eps, info_eps)
+    if remote_eps > 0:
+        return remote_eps
+    return max(0, info_eps)
+
+
 def _compute_dhash_at(
     target: str,
     seek_sec: float,
     headers: dict[str, str] | None = None,
     proxy_url: str = "",
     timeout: float = 14.0,
+    crop_center: bool = False,
 ) -> int | None:
-    """使用 ffmpeg 在指定秒数抽取 9x8 灰度原始帧（仅 72 字节）计算 64 位 dHash。"""
+    """使用 ffmpeg 在指定秒数抽取 9x8 灰度原始帧（仅 72 字节）计算 64 位 dHash；支持中心去边消除水印/黑边。"""
     cmd = ["ffmpeg", "-v", "error"]
     is_remote = target.startswith(("http://", "https://"))
     if is_remote:
@@ -181,11 +197,12 @@ def _compute_dhash_at(
             hdr_lines = "".join(f"{k}: {v}\r\n" for k, v in headers.items() if v)
             if hdr_lines:
                 cmd.extend(["-headers", hdr_lines])
+    vf = "crop=iw*0.86:ih*0.86,scale=9:8,format=gray" if crop_center else "scale=9:8,format=gray"
     cmd.extend([
         "-ss", f"{max(0.0, seek_sec):.1f}",
         "-i", target,
         "-frames:v", "1",
-        "-vf", "scale=9:8,format=gray",
+        "-vf", vf,
         "-f", "rawvideo",
         "pipe:1",
     ])
@@ -233,6 +250,9 @@ def _compare_sync(
         dur_diff = round(abs(local_info["duration"] - remote_info["duration"]), 1)
 
     dhash_distances: list[int] = []
+    dhash_mode = "normal"
+    points: list[float] = []
+    local_hashes: dict[float, int] = {}
     if include_dhash and local_file and remote_url:
         ref_dur = min(
             local_info["duration"] if (local_info and local_info["duration"] > 0) else 60.0,
@@ -243,9 +263,39 @@ def _compare_sync(
             points.append(min(60.0, ref_dur * 0.45))
         for pt in points:
             hl = _compute_dhash_at(str(local_file), pt)
+            if hl is not None:
+                local_hashes[pt] = hl
             hr = _compute_dhash_at(remote_url, pt, headers=remote_headers, proxy_url=remote_proxy)
             if hl is not None and hr is not None:
                 dhash_distances.append(_hamming_distance(hl, hr))
+
+        # 灰区补偿（13~26）：自动启用中心去边重算（消除台标水印/微黑边），并在时长接近时容忍 ±2s 片头偏移
+        prelim_min = min(dhash_distances) if dhash_distances else None
+        prelim_same_dur = (not is_local_merged) and dur_diff is not None and dur_diff <= 5.0
+        if prelim_min is not None and 13 <= prelim_min <= 26 and points:
+            pt0 = points[0]
+            hl_c = _compute_dhash_at(str(local_file), pt0, crop_center=True)
+            hr_c = _compute_dhash_at(remote_url, pt0, headers=remote_headers, proxy_url=remote_proxy, crop_center=True)
+            if hl_c is not None and hr_c is not None:
+                d_c = _hamming_distance(hl_c, hr_c)
+                if d_c < prelim_min:
+                    dhash_distances.append(d_c)
+                    dhash_mode = "center_crop"
+                    prelim_min = d_c
+            if prelim_min > 12 and prelim_same_dur and pt0 in local_hashes:
+                for delta in (-2.0, 2.0):
+                    hr_off = _compute_dhash_at(
+                        remote_url, max(0.5, pt0 + delta),
+                        headers=remote_headers, proxy_url=remote_proxy,
+                    )
+                    if hr_off is not None:
+                        d_off = _hamming_distance(local_hashes[pt0], hr_off)
+                        if d_off < prelim_min:
+                            dhash_distances.append(d_off)
+                            dhash_mode = "offset_matched"
+                            prelim_min = d_off
+                            if d_off <= 8:
+                                break
 
     min_hamming = min(dhash_distances) if dhash_distances else None
     similarity_pct = round((64 - min_hamming) * 100.0 / 64.0, 1) if min_hamming is not None else None
@@ -295,6 +345,13 @@ def _compare_sync(
             verdict = "same_show"
             badge = "高度疑似同一部"
             summary = f"{merged_note}建议直接观看本地版本避免重复占空间。"
+    elif is_local_merged and min_hamming is not None and 13 <= min_hamming <= 21:
+        verdict = "maybe_same_merged"
+        badge = "合并包 · 画面中等相似，请人工确认"
+        summary = (
+            f"本地为合并包，时长与单集不同属正常；第 1 集画面相似度 {similarity_pct:.1f}%（处于灰区），"
+            "可能是片头偏移、加水印或不同压制版，建议结合画质与集数确认。"
+        )
     elif more_eps:
         verdict = "maybe_more_eps"
         badge = "同名 · 新源集数更多"
@@ -324,6 +381,7 @@ def _compare_sync(
         },
         "dur_diff_sec": dur_diff,
         "dhash_hamming": min_hamming,
+        "dhash_mode": dhash_mode,
         "visual_similarity_pct": similarity_pct,
         "verdict": verdict,
         "badge": badge,
@@ -337,6 +395,7 @@ async def compare_cross_media(
     remote_item_id: str,
     local_eps: int = 0,
     remote_eps: int = 0,
+    remote_remark: str = "",
     include_dhash: bool = True,
 ) -> dict[str, Any]:
     """异步执行跨源第 1 集深度对比（流解析在协程，ffprobe/ffmpeg 抽帧在线程池）。"""
@@ -348,15 +407,18 @@ async def compare_cross_media(
 
     remote_url = ""
     remote_headers: dict[str, str] = {}
+    info_eps = 0
     try:
         info = await client.resolve_stream_info(remote_provider_id, remote_item_id, 1)
         if info and info.get("url"):
             remote_url = _unwrap_hc_stream_url(str(info["url"]))
             remote_headers = {str(k): str(v) for k, v in (info.get("headers") or {}).items() if v}
-        if remote_eps <= 0 and info and int(info.get("episode_count") or 0) > 0:
-            remote_eps = int(info["episode_count"])
+        if info:
+            info_eps = int(info.get("episode_count") or 0)
     except Exception:
         pass
+
+    final_remote_eps = _resolve_best_remote_eps(remote_eps, remote_remark, info_eps)
 
     return await asyncio.to_thread(
         _compare_sync,
@@ -365,6 +427,6 @@ async def compare_cross_media(
         remote_headers,
         proxy_url,
         local_eps,
-        remote_eps,
+        final_remote_eps,
         include_dhash,
     )

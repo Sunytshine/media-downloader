@@ -1263,6 +1263,7 @@ class CrossCompareRequest(BaseModel):
     remote_item_id: str
     local_eps: int = 0
     remote_eps: int = 0
+    remote_remark: str = ""
     include_dhash: bool = True
 
 
@@ -1283,6 +1284,7 @@ async def compare_cross_downloaded(req: CrossCompareRequest) -> dict[str, Any]:
         remote_item_id=req.remote_item_id,
         local_eps=max(0, int(req.local_eps or 0)),
         remote_eps=max(0, int(req.remote_eps or 0)),
+        remote_remark=str(req.remote_remark or ""),
         include_dhash=bool(req.include_dhash),
     )
 
