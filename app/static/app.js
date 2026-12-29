@@ -411,20 +411,24 @@ function _hcSavePage(pid, catId, pg) {
 function _hcUpdatePagerUi(pg, pgCnt, itemLen = null) {
   const p = Math.max(1, Number(pg) || 1);
   const total = Math.max(1, Number(pgCnt) || 1);
-  if ($("hcPageInfo")) $("hcPageInfo").textContent = itemLen !== null ? `第 ${p} / ${total} 页（${itemLen} 条）` : `第 ${p} / ${total} 页`;
-  if ($("hcFirstPage")) $("hcFirstPage").disabled = p <= 1;
-  if ($("hcPrevPage")) $("hcPrevPage").disabled = p <= 1;
-  if ($("hcNextPage")) $("hcNextPage").disabled = p >= total;
-  if ($("hcLastPage")) $("hcLastPage").disabled = p >= total;
-  if ($("hcPageInput")) { $("hcPageInput").max = String(total); $("hcPageInput").value = String(p); }
-  const sel = $("hcPageSelect");
-  if (sel) {
-    const cap = Math.min(total, 200);
-    if (sel.options.length !== cap || sel.dataset.total !== String(total)) {
-      sel.innerHTML = Array.from({ length: cap }, (_, i) => `<option value="${i + 1}">第 ${i + 1} 页</option>`).join("");
-      sel.dataset.total = String(total);
+  const infoText = itemLen !== null ? `第 ${p} / ${total} 页（${itemLen} 条）` : `第 ${p} / ${total} 页`;
+  const cap = Math.min(total, 200);
+  const optHtml = Array.from({ length: cap }, (_, i) => `<option value="${i + 1}">第 ${i + 1} 页</option>`).join("");
+  for (const sfx of ["", "Top"]) {
+    if ($("hcPageInfo" + sfx)) $("hcPageInfo" + sfx).textContent = infoText;
+    if ($("hcFirstPage" + sfx)) $("hcFirstPage" + sfx).disabled = p <= 1;
+    if ($("hcPrevPage" + sfx)) $("hcPrevPage" + sfx).disabled = p <= 1;
+    if ($("hcNextPage" + sfx)) $("hcNextPage" + sfx).disabled = p >= total;
+    if ($("hcLastPage" + sfx)) $("hcLastPage" + sfx).disabled = p >= total;
+    if ($("hcPageInput" + sfx)) { $("hcPageInput" + sfx).max = String(total); $("hcPageInput" + sfx).value = String(p); }
+    const sel = $("hcPageSelect" + sfx);
+    if (sel) {
+      if (sel.options.length !== cap || sel.dataset.total !== String(total)) {
+        sel.innerHTML = optHtml;
+        sel.dataset.total = String(total);
+      }
+      if (p <= cap) sel.value = String(p);
     }
-    if (p <= cap) sel.value = String(p);
   }
 }
 
@@ -502,8 +506,9 @@ async function hcLoadBrowse(forceRefresh = false) {
     _hcUpdatePagerUi(snap.page, snap.pageCount, snap.items.length);
   } else if (!forceRefresh) {
     $("hcGrid").innerHTML = `<div class="muted" style="grid-column:1/-1">加载中...</div>`;
-    $("hcPageInfo").textContent = "加载中...";
-    for (const id of ["hcFirstPage", "hcPrevPage", "hcNextPage", "hcLastPage"]) if ($(id)) $(id).disabled = true;
+    if ($("hcPageInfo")) $("hcPageInfo").textContent = "加载中...";
+    if ($("hcPageInfoTop")) $("hcPageInfoTop").textContent = "加载中...";
+    for (const sfx of ["", "Top"]) for (const id of ["hcFirstPage", "hcPrevPage", "hcNextPage", "hcLastPage"]) if ($(id + sfx)) $(id + sfx).disabled = true;
   } else if (forceRefresh && $("hcForceRefreshBtn")) {
     $("hcForceRefreshBtn").disabled = true;
     $("hcForceRefreshBtn").textContent = "刷新中...";
@@ -566,7 +571,8 @@ async function hcLoadBrowse(forceRefresh = false) {
     } else {
       $("hcGrid").innerHTML = `<div class="task-err" style="grid-column:1/-1;padding:10px 4px">加载失败：${esc(msg)} <button class="btn btn-sm btn-secondary" style="margin-left:8px" onclick="hcLoadBrowse(false)">重试</button></div>`;
       $("hcPageInfo").textContent = "加载失败";
-      for (const id of ["hcFirstPage", "hcPrevPage", "hcNextPage", "hcLastPage"]) if ($(id)) $(id).disabled = true;
+      if ($("hcPageInfoTop")) $("hcPageInfoTop").textContent = "加载失败";
+      for (const sfx of ["", "Top"]) for (const id of ["hcFirstPage", "hcPrevPage", "hcNextPage", "hcLastPage"]) if ($(id + sfx)) $(id + sfx).disabled = true;
     }
   } finally {
     clearTimeout(timer);
@@ -1881,13 +1887,15 @@ function bindEvents() {
     state.hc.page = p;
     hcLoadBrowse();
   };
-  if ($("hcFirstPage")) $("hcFirstPage").onclick = () => _hcGoPage(1);
-  $("hcPrevPage").onclick = () => _hcGoPage(state.hc.page - 1);
-  $("hcNextPage").onclick = () => _hcGoPage(state.hc.page + 1);
-  if ($("hcLastPage")) $("hcLastPage").onclick = () => _hcGoPage(state.hc.pageCount);
-  if ($("hcPageSelect")) $("hcPageSelect").onchange = () => _hcGoPage($("hcPageSelect").value);
-  if ($("hcJumpPage")) $("hcJumpPage").onclick = () => _hcGoPage($("hcPageInput") && $("hcPageInput").value);
-  if ($("hcPageInput")) $("hcPageInput").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); _hcGoPage($("hcPageInput").value); } });
+  for (const sfx of ["", "Top"]) {
+    if ($("hcFirstPage" + sfx)) $("hcFirstPage" + sfx).onclick = () => _hcGoPage(1);
+    if ($("hcPrevPage" + sfx)) $("hcPrevPage" + sfx).onclick = () => _hcGoPage(state.hc.page - 1);
+    if ($("hcNextPage" + sfx)) $("hcNextPage" + sfx).onclick = () => _hcGoPage(state.hc.page + 1);
+    if ($("hcLastPage" + sfx)) $("hcLastPage" + sfx).onclick = () => _hcGoPage(state.hc.pageCount);
+    if ($("hcPageSelect" + sfx)) $("hcPageSelect" + sfx).onchange = () => _hcGoPage($("hcPageSelect" + sfx).value);
+    if ($("hcJumpPage" + sfx)) $("hcJumpPage" + sfx).onclick = () => _hcGoPage($("hcPageInput" + sfx) && $("hcPageInput" + sfx).value);
+    if ($("hcPageInput" + sfx)) $("hcPageInput" + sfx).addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); _hcGoPage($("hcPageInput" + sfx).value); } });
+  }
 
   // Gallery-DL
   $("gdlAddBtn").onclick = async () => {

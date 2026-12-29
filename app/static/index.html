@@ -121,6 +121,16 @@
             <option value="0">不限单卷体积</option>
           </select>
         </div>
+        <div id="hcPagerTop" class="row-gap" style="flex-wrap:wrap;gap:4px;font-size:12px;">
+          <button id="hcFirstPageTop" class="btn btn-ghost btn-sm" style="padding:3px 7px">首页</button>
+          <button id="hcPrevPageTop" class="btn btn-ghost btn-sm" style="padding:3px 7px">上一页</button>
+          <span id="hcPageInfoTop" class="muted" style="white-space:nowrap">第 1 / 1 页</span>
+          <select id="hcPageSelectTop" title="直接选择页码" style="padding:2px 5px;font-size:12px;max-width:86px"></select>
+          <input id="hcPageInputTop" type="number" min="1" value="1" title="输入页码后回车跳转" style="width:52px;padding:2px 5px;font-size:12px" />
+          <button id="hcJumpPageTop" class="btn btn-ghost btn-sm" style="padding:3px 7px">跳转</button>
+          <button id="hcNextPageTop" class="btn btn-ghost btn-sm" style="padding:3px 7px">下一页</button>
+          <button id="hcLastPageTop" class="btn btn-ghost btn-sm" style="padding:3px 7px">末页</button>
+        </div>
         <div class="row-gap" id="hcRangeControls">
           <span class="muted">前</span>
           <input id="hcRangeCount" type="number" min="1" max="500" value="20" style="width:68px" />
