@@ -875,26 +875,27 @@ async def browse_category(
             )
             if res.get("items"):
                 set_cached_browse(provider_id, category_id, page, res)
-                # 自愈健康状态：只要实际浏览能刷出内容，且当前记录非 ok，立即更新为 ok
-                if pinfo and pinfo.get("health_status") != "ok":
-                    try:
-                        await asyncio.to_thread(
-                            save_provider_health,
-                            [{
-                                "provider_id": provider_id,
-                                "status": "ok",
-                                "item_count": len(res["items"]),
-                                "error_msg": "",
-                            }],
-                        )
-                    except Exception:
-                        pass
         except Exception as exc:
             # 远端瞬时异常时降级返回旧缓存（若存在），避免白屏
             stale = get_cached_browse(provider_id, category_id, page, allow_stale=True)
             if stale is None:
                 raise HTTPException(status_code=502, detail=f"拉取列表失败: {exc}") from exc
             res = stale
+
+    # 自愈健康状态：只要实际浏览能拿到内容（含实时与缓存）且当前非 ok，立即更新为 ok
+    if res.get("items") and pinfo and pinfo.get("health_status") != "ok":
+        try:
+            await asyncio.to_thread(
+                save_provider_health,
+                [{
+                    "provider_id": provider_id,
+                    "status": "ok",
+                    "item_count": len(res["items"]),
+                    "error_msg": "",
+                }],
+            )
+        except Exception:
+            pass
 
     done_map = get_downloaded_map(provider_id)
     active_keys = get_active_keys()
