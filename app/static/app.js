@@ -662,12 +662,12 @@ function hcRenderItems() {
     }
     const cb = document.createElement("input");
     cb.type = "checkbox"; cb.className = "item-check"; cb.checked = state.hc.selected.has(k);
+    cb.title = "勾选以批量下载";
     cb.onchange = () => {
       if (cb.checked) state.hc.selected.add(k); else state.hc.selected.delete(k);
       card.classList.toggle("selected", cb.checked);
       $("hcEnqueueSel").textContent = `下载已选 (${state.hc.selected.size})`;
     };
-    wrap.appendChild(cb);
     if (it.has_update) {
       wrap.insertAdjacentHTML("beforeend", `<span class="pill pill-update" title="已下 ${it.downloaded_ep_count} 集，最新 ${it.latest_ep_count} 集">有更新 (${it.downloaded_ep_count}→${it.latest_ep_count})</span>`);
     } else if (it.active) {
@@ -689,7 +689,13 @@ function hcRenderItems() {
     body.querySelector(".item-title").addEventListener("click", () => hcOpenPlayerModal(it));
     const meta = document.createElement("div");
     meta.className = "item-meta";
-    meta.innerHTML = `<span class="item-src">${esc(it.provider_title)}</span>`;
+    const srcWrap = document.createElement("div");
+    srcWrap.style.cssText = "display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden;";
+    const srcSpan = document.createElement("span");
+    srcSpan.className = "item-src";
+    srcSpan.textContent = it.provider_title || "";
+    srcWrap.append(cb, srcSpan);
+    meta.appendChild(srcWrap);
     const btn = document.createElement("button");
     btn.className = "btn btn-sm " + (it.has_update ? "btn-warn" : it.active ? "btn-ghost" : "btn-secondary");
     const fromSearch = String(it.category_title || "").startsWith("搜索:");
