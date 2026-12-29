@@ -249,35 +249,59 @@ function hcMoveProvider(srcPid, dstPid) {
   const fromIdx = arr.findIndex((x) => x.id === srcPid);
   const toIdx = arr.findIndex((x) => x.id === dstPid);
   if (fromIdx < 0 || toIdx < 0) return;
+  // 严格分区：置顶与非置顶不可跨区拖动
+  if (_hcPinned.has(srcPid) !== _hcPinned.has(dstPid)) {
+    toast("置顶与非置顶组件不可跨区拖动（请先取消置顶）", 2800);
+    return;
+  }
   const [moved] = arr.splice(fromIdx, 1);
   arr.splice(toIdx, 0, moved);
-  state.hc.providers = arr;
-  hcSaveProviderOrder(arr.map((x) => x.id));
+  // 保证数组始终是「置顶区 + 非置顶区」
+  const pinnedPart = arr.filter((x) => _hcPinned.has(x.id));
+  const normalPart = arr.filter((x) => !_hcPinned.has(x.id));
+  const merged = [...pinnedPart, ...normalPart];
+  state.hc.providers = merged;
+  hcSaveProviderOrder(merged.map((x) => x.id));
   hcRenderProviders();
 }
 
-function hcPinProviderTop(pid) {
+function hcPinProviderTop(pid, forceMoveTop = false) {
   const arr = hcApplySavedOrder(state.hc.providers);
   const idx = arr.findIndex((x) => x.id === pid);
   if (idx < 0) return;
   const target = arr[idx];
+  const pinnedPart = arr.filter((x) => _hcPinned.has(x.id) && x.id !== pid);
+  const normalPart = arr.filter((x) => !_hcPinned.has(x.id) && x.id !== pid);
+
   if (_hcPinned.has(pid)) {
-    _hcPinned.delete(pid);
-    hcRenderProviders();
-    hcSyncPinnedToServer();
-    toast(`已取消置顶：${target.title}`);
+    if (forceMoveTop) {
+      // 已置顶再点 ▲：移动到置顶队列最顶部
+      const merged = [target, ...pinnedPart, ...normalPart];
+      state.hc.providers = merged;
+      hcSaveProviderOrder(merged.map((x) => x.id));
+      hcRenderProviders();
+      hcSyncPinnedToServer();
+      toast(`已移至置顶最顶部：${target.title}`);
+    } else {
+      // 点 ★：取消置顶，回到非置顶区最前面
+      _hcPinned.delete(pid);
+      const merged = [...pinnedPart, target, ...normalPart];
+      state.hc.providers = merged;
+      hcSaveProviderOrder(merged.map((x) => x.id));
+      hcRenderProviders();
+      hcSyncPinnedToServer();
+      toast(`已取消置顶：${target.title}`);
+    }
     return;
   }
+  // 新置顶：放到置顶队列最下面
   _hcPinned.add(pid);
-  if (idx > 0) {
-    const [moved] = arr.splice(idx, 1);
-    arr.unshift(moved);
-    state.hc.providers = arr;
-    hcSaveProviderOrder(arr.map((x) => x.id));
-  }
+  const merged = [...pinnedPart, target, ...normalPart];
+  state.hc.providers = merged;
+  hcSaveProviderOrder(merged.map((x) => x.id));
   hcRenderProviders();
   hcSyncPinnedToServer();
-  toast(`已置顶：${target.title}（每日刷新全部分类）`);
+  toast(`已置顶到置顶区末尾：${target.title}（每日刷新全部分类）`);
 }
 
 function hcCur() { return state.hc.providers.find((p) => p.id === state.hc.curPid) || null; }
@@ -291,9 +315,14 @@ function hcRenderProviders() {
     if (hideBad && (p.health_status === "error" || p.health_status === "empty")) return false;
     return true;
   });
-  // 将无法连接 / 无数据的异常组件自动沉底（正常和未检测保持原有置顶与拖拽顺序）
+  // 严格分层：置顶区在前、非置顶区在后；各区内正常/未检测在前，无数据/异常沉底
   const _badRank = (s) => (s === "error" ? 2 : s === "empty" ? 1 : 0);
-  list.sort((a, b) => _badRank(a.health_status) - _badRank(b.health_status));
+  list.sort((a, b) => {
+    const pa = _hcPinned.has(a.id) ? 0 : 1;
+    const pb = _hcPinned.has(b.id) ? 0 : 1;
+    if (pa !== pb) return pa - pb;
+    return _badRank(a.health_status) - _badRank(b.health_status);
+  });
   const okN = state.hc.providers.filter((p) => p.health_status === "ok").length;
   const badN = state.hc.providers.filter((p) => p.health_status === "error" || p.health_status === "empty").length;
   $("hcProviderCount").textContent = okN || badN ? `${list.length}/${state.hc.providers.length} (正常${okN} 异常${badN}) · 可拖拽排序` : `${list.length} 个组件 · 可拖拽排序`;
@@ -356,18 +385,33 @@ function hcRenderProviders() {
       <div class="p-sub">${esc(p.id)} · ${p.categories.length} 类</div>`;
 
     const isPinned = _hcPinned.has(p.id);
+    const pinWrap = document.createElement("div");
+    pinWrap.style.cssText = "display:flex;align-items:center;gap:2px;flex-shrink:0;";
+    if (isPinned) {
+      const topBtn = document.createElement("button");
+      topBtn.type = "button";
+      topBtn.className = "p-pin-btn";
+      topBtn.title = "移至置顶最顶部";
+      topBtn.textContent = "▲";
+      topBtn.onclick = (e) => {
+        e.stopPropagation();
+        hcPinProviderTop(p.id, true);
+      };
+      pinWrap.appendChild(topBtn);
+    }
     const pinBtn = document.createElement("button");
     pinBtn.type = "button";
     pinBtn.className = "p-pin-btn" + (isPinned ? " pinned" : "");
-    pinBtn.title = isPinned ? "已置顶（每日刷新全部分类），点击取消置顶" : "置顶此组件（每日刷新全部分类）";
+    pinBtn.title = isPinned ? "已置顶（每日刷新全部分类），点击取消置顶" : "置顶此组件（添加到置顶区末尾）";
     pinBtn.textContent = isPinned ? "★" : "▲";
     pinBtn.onclick = (e) => {
       e.stopPropagation();
-      hcPinProviderTop(p.id);
+      hcPinProviderTop(p.id, false);
     };
+    pinWrap.appendChild(pinBtn);
 
     row.onclick = () => hcSelectProvider(p.id);
-    row.append(grip, cb, info, pinBtn);
+    row.append(grip, cb, info, pinWrap);
     box.appendChild(row);
   }
 }
