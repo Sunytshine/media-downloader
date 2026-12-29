@@ -116,6 +116,7 @@ def write_hc_movie_nfo(
     poster_url: str = "",
     proxy_url: str = "",
     force: bool = False,
+    plot: str = "",
 ) -> Path | None:
     """为单个视频（非多集）生成 Emby <movie> .nfo 与同名海报。"""
     if not force and not load_global_settings(include_secrets=True).get("emby_nfo_enabled"):
@@ -127,6 +128,7 @@ def write_hc_movie_nfo(
     safe_title = xml_escape((title or media_path.stem).strip())
     safe_studio = xml_escape((provider_title or "Happy Capy").strip())
     safe_genre = xml_escape((category_title or "短剧").strip())
+    safe_plot = xml_escape((plot or "").strip()) or f"{safe_studio} · {safe_genre}：{safe_title}"
     xml = (
         '<?xml version="1.0" encoding="utf-8" standalone="yes"?>\n'
         "<movie>\n"
@@ -136,7 +138,8 @@ def write_hc_movie_nfo(
         f"  <premiered>{today}</premiered>\n"
         f"  <studio>{safe_studio}</studio>\n"
         f"  <genre>{safe_genre}</genre>\n"
-        f"  <plot>{safe_studio} · {safe_genre}：{safe_title}</plot>\n"
+        f"  <plot>{safe_plot}</plot>\n"
+        f"  <outline>{safe_plot}</outline>\n"
         "</movie>\n"
     )
     nfo_path = media_path.with_suffix(".nfo")
@@ -156,6 +159,7 @@ def write_hc_series_nfo(
     poster_url: str = "",
     proxy_url: str = "",
     force: bool = False,
+    plot: str = "",
 ) -> dict[str, Any]:
     """为多集短剧主目录、季目录及其中所有单集/合并卷生成 Emby 剧集刮削文件。"""
     if not force and not load_global_settings(include_secrets=True).get("emby_nfo_enabled"):
@@ -169,6 +173,7 @@ def write_hc_series_nfo(
     safe_show = xml_escape((show_title or show_dir.name).strip())
     safe_studio = xml_escape((provider_title or "Happy Capy").strip())
     safe_genre = xml_escape((category_title or "短剧").strip())
+    safe_plot = xml_escape((plot or "").strip()) or f"{safe_studio} · {safe_genre}：{safe_show}"
     written = 0
 
     # 1) 主剧目录 tvshow.nfo 与 poster.jpg
@@ -184,11 +189,51 @@ def write_hc_series_nfo(
             f"  <premiered>{today}</premiered>\n"
             f"  <studio>{safe_studio}</studio>\n"
             f"  <genre>{safe_genre}</genre>\n"
-            f"  <plot>{safe_studio} · {safe_genre}：{safe_show}</plot>\n"
+            f"  <plot>{safe_plot}</plot>\n"
+            f"  <outline>{safe_plot}</outline>\n"
             "</tvshow>\n"
         )
         tvshow_nfo.write_text(tv_xml, encoding="utf-8")
         written += 1
+    elif (plot or "").strip():
+        # 已有 tvshow.nfo 时把占位 plot 刷新为真实简介（保留其余字段）
+        try:
+            existing = tvshow_nfo.read_text(encoding="utf-8", errors="ignore")
+            if f"<plot>{safe_plot}</plot>" not in existing or f"<outline>{safe_plot}</outline>" not in existing:
+                updated = existing
+                if re.search(r"<plot>.*?</plot>", updated, flags=re.DOTALL):
+                    updated = re.sub(
+                        r"<plot>.*?</plot>",
+                        f"<plot>{safe_plot}</plot>",
+                        updated,
+                        count=1,
+                        flags=re.DOTALL,
+                    )
+                else:
+                    updated = updated.replace(
+                        "</tvshow>",
+                        f"  <plot>{safe_plot}</plot>\n</tvshow>",
+                        1,
+                    )
+                if re.search(r"<outline>.*?</outline>", updated, flags=re.DOTALL):
+                    updated = re.sub(
+                        r"<outline>.*?</outline>",
+                        f"<outline>{safe_plot}</outline>",
+                        updated,
+                        count=1,
+                        flags=re.DOTALL,
+                    )
+                else:
+                    updated = updated.replace(
+                        f"<plot>{safe_plot}</plot>",
+                        f"<plot>{safe_plot}</plot>\n  <outline>{safe_plot}</outline>",
+                        1,
+                    )
+                if updated != existing:
+                    tvshow_nfo.write_text(updated, encoding="utf-8")
+                    written += 1
+        except Exception:
+            pass
 
     # 2) 季目录 season.nfo（独立 Season XX 子目录时写入）
     if season_dir.resolve() != show_dir.resolve():
