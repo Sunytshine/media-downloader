@@ -2,6 +2,11 @@
 
 本仓库为 [blusky0/media-downloader](https://github.com/blusky0/media-downloader) 的 fork，镜像由 GitHub Actions 自动构建并推送到 `ghcr.io/sunytshine/media-downloader`（`latest` + 短 SHA 标签，linux/amd64、linux/arm64）。
 
+## v2.14（2026-12-29，fork）
+
+- nfo 字段完善：tvshow/movie/season/单集 nfo 补齐 sorttitle、uniqueid、releasedate、tag、poster/thumb/fanart、plot/outline、runtime（ffprobe 实测）、displayepisode 等标准字段；已有旧 nfo 自动补齐，单集/季 nfo 刷新为新格式。
+- 合并后不再写 `.merge_manifest.json`，追更集数改由合并卷文件名范围解析（E001-E007 = 7 集），旧 manifest 下次合并时自动清理。
+
 ## v2.13（2026-12-29，fork）
 
 基于上游 v2.12。

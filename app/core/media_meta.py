@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
@@ -64,6 +65,19 @@ def format_aired_date(raw: str = "") -> str:
     return datetime.now().strftime("%Y-%m-%d")
 
 
+def _probe_runtime_minutes(media_path: Path) -> int:
+    try:
+        proc = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(media_path)],
+            capture_output=True, text=True, timeout=20,
+        )
+        dur = float((proc.stdout or "0").strip() or 0)
+        return max(0, round(dur / 60)) if dur > 0 else 0
+    except Exception:
+        return 0
+
+
 def write_video_nfo(
     media_path: Path,
     title: str,
@@ -86,17 +100,28 @@ def write_video_nfo(
     safe_creator = xml_escape((creator or "未知作者").strip())
     safe_plot = xml_escape((plot or source_url or safe_title).strip())
     safe_studio = xml_escape((platform or "MediaDownloader").strip())
+    runtime = _probe_runtime_minutes(media_path)
     xml = (
         '<?xml version="1.0" encoding="utf-8" standalone="yes"?>\n'
         "<movie>\n"
         f"  <title>{safe_title}</title>\n"
         f"  <originaltitle>{safe_title}</originaltitle>\n"
+        f"  <sorttitle>{safe_title}</sorttitle>\n"
         f"  <year>{year_str}</year>\n"
         f"  <premiered>{aired_str}</premiered>\n"
+        f"  <releasedate>{aired_str}</releasedate>\n"
+        + (f"  <runtime>{runtime}</runtime>\n" if runtime else "")
+        + f"  <plot>{safe_plot}</plot>\n"
+        f"  <outline>{safe_plot}</outline>\n"
         f"  <studio>{safe_studio}</studio>\n"
         f"  <director>{safe_creator}</director>\n"
+        "  <actor>\n"
+        f"    <name>{safe_creator}</name>\n"
+        "    <role>作者</role>\n"
+        "  </actor>\n"
         f"  <genre>{safe_studio}</genre>\n"
-        f"  <plot>{safe_plot}</plot>\n"
+        f"  <tag>{safe_studio}</tag>\n"
+        f"  <tag>{safe_creator}</tag>\n"
         "</movie>\n"
     )
     nfo_path.write_text(xml, encoding="utf-8")

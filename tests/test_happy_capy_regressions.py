@@ -84,5 +84,35 @@ class SeriesNfoPlotTest(unittest.TestCase):
             self.assertEqual(txt.count("<outline>真简介 &amp; &lt;测试&gt;</outline>"), 1)
 
 
+class RichNfoAndManifestFreeCountTest(unittest.TestCase):
+    def test_rich_fields_and_range_counting(self) -> None:
+        from app.engines.happy_capy.db import count_local_episodes
+
+        with tempfile.TemporaryDirectory() as td:
+            show = Path(td) / "剧名"
+            season = show / "Season 01"
+            season.mkdir(parents=True)
+            for name in ("E001-E007.mp4", "E008.mp4", "E009-E121.mp4"):
+                (season / name).write_bytes(b"x" * 10000)
+            # 无 .merge_manifest.json 也能数出 121 集
+            self.assertEqual(count_local_episodes(str(season)), 121)
+            with patch.object(
+                emby_nfo, "load_global_settings", return_value={"emby_nfo_enabled": True}
+            ):
+                emby_nfo.write_hc_series_nfo(
+                    show, season, "剧名", "红果短剧", "短剧", 1,
+                    plot="简介", unique_id="hongguo:123",
+                )
+            tv = (show / "tvshow.nfo").read_text(encoding="utf-8")
+            for tag in ("<sorttitle>", '<uniqueid type="happycapy"', "<releasedate>",
+                        "<tag>短剧</tag>", "<poster>poster.jpg</poster>", "<fanart>"):
+                self.assertIn(tag, tv)
+            ep = (season / "E001-E007.nfo").read_text(encoding="utf-8")
+            for tag in ("<originaltitle>", "<displayepisode>7</displayepisode>",
+                        "<plot>简介</plot>", "<thumb>../poster.jpg</thumb>"):
+                self.assertIn(tag, ep)
+            self.assertIn("<plot>简介</plot>", (season / "season.nfo").read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()

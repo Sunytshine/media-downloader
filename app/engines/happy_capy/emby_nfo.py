@@ -16,6 +16,27 @@ _MERGED_RANGE_RE = re.compile(r"^E(\d{1,5})-E(\d{1,5})\.(mp4|mkv|mov|m4v)$", re.
 _SINGLE_EP_RE = re.compile(r"^E(\d{1,5})\.(mp4|mkv|mov|m4v)$", re.IGNORECASE)
 
 
+def _probe_runtime_minutes(video_file: Path) -> int:
+    """用 ffprobe 读时长（分钟，四舍五入），失败返回 0。"""
+    try:
+        proc = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(video_file)],
+            capture_output=True, text=True, timeout=20,
+        )
+        dur = float((proc.stdout or "0").strip() or 0)
+        return max(0, round(dur / 60)) if dur > 0 else 0
+    except Exception:
+        return 0
+
+
+def _uniqueid_xml(unique_id: str, indent: str = "  ") -> str:
+    uid = (unique_id or "").strip()
+    if not uid:
+        return ""
+    return f'{indent}<uniqueid type="happycapy" default="true">{xml_escape(uid)}</uniqueid>\n'
+
+
 _PLACEHOLDER_URL_KEYS = ("cover-placeholder", "logo-huangguo", "placeholder.", "default-cover", "loading.gif")
 _MIN_REAL_POSTER_BYTES = 8192  # 小于 8KB 通常是占位 logo 图，改为视频抽帧兜底
 
@@ -117,6 +138,7 @@ def write_hc_movie_nfo(
     proxy_url: str = "",
     force: bool = False,
     plot: str = "",
+    unique_id: str = "",
 ) -> Path | None:
     """为单个视频（非多集）生成 Emby <movie> .nfo 与同名海报。"""
     if not force and not load_global_settings(include_secrets=True).get("emby_nfo_enabled"):
@@ -129,17 +151,27 @@ def write_hc_movie_nfo(
     safe_studio = xml_escape((provider_title or "Happy Capy").strip())
     safe_genre = xml_escape((category_title or "短剧").strip())
     safe_plot = xml_escape((plot or "").strip()) or f"{safe_studio} · {safe_genre}：{safe_title}"
+    runtime = _probe_runtime_minutes(media_path)
     xml = (
         '<?xml version="1.0" encoding="utf-8" standalone="yes"?>\n'
         "<movie>\n"
         f"  <title>{safe_title}</title>\n"
         f"  <originaltitle>{safe_title}</originaltitle>\n"
-        f"  <year>{year}</year>\n"
+        f"  <sorttitle>{safe_title}</sorttitle>\n"
+        + _uniqueid_xml(unique_id)
+        + f"  <year>{year}</year>\n"
         f"  <premiered>{today}</premiered>\n"
+        f"  <releasedate>{today}</releasedate>\n"
+        + (f"  <runtime>{runtime}</runtime>\n" if runtime else "")
+        + f"  <plot>{safe_plot}</plot>\n"
+        f"  <outline>{safe_plot}</outline>\n"
         f"  <studio>{safe_studio}</studio>\n"
         f"  <genre>{safe_genre}</genre>\n"
-        f"  <plot>{safe_plot}</plot>\n"
-        f"  <outline>{safe_plot}</outline>\n"
+        f"  <tag>{safe_genre}</tag>\n"
+        f"  <tag>{safe_studio}</tag>\n"
+        f"  <poster>{xml_escape(media_path.stem)}-poster.jpg</poster>\n"
+        f"  <thumb>{xml_escape(media_path.stem)}-poster.jpg</thumb>\n"
+        f"  <fanart>{xml_escape(media_path.stem)}-poster.jpg</fanart>\n"
         "</movie>\n"
     )
     nfo_path = media_path.with_suffix(".nfo")
@@ -160,6 +192,7 @@ def write_hc_series_nfo(
     proxy_url: str = "",
     force: bool = False,
     plot: str = "",
+    unique_id: str = "",
 ) -> dict[str, Any]:
     """为多集短剧主目录、季目录及其中所有单集/合并卷生成 Emby 剧集刮削文件。"""
     if not force and not load_global_settings(include_secrets=True).get("emby_nfo_enabled"):
@@ -185,21 +218,29 @@ def write_hc_series_nfo(
             "<tvshow>\n"
             f"  <title>{safe_show}</title>\n"
             f"  <originaltitle>{safe_show}</originaltitle>\n"
-            f"  <year>{year}</year>\n"
+            f"  <sorttitle>{safe_show}</sorttitle>\n"
+            + _uniqueid_xml(unique_id)
+            + f"  <year>{year}</year>\n"
             f"  <premiered>{today}</premiered>\n"
-            f"  <studio>{safe_studio}</studio>\n"
-            f"  <genre>{safe_genre}</genre>\n"
+            f"  <releasedate>{today}</releasedate>\n"
             f"  <plot>{safe_plot}</plot>\n"
             f"  <outline>{safe_plot}</outline>\n"
+            f"  <studio>{safe_studio}</studio>\n"
+            f"  <genre>{safe_genre}</genre>\n"
+            f"  <tag>{safe_genre}</tag>\n"
+            f"  <tag>{safe_studio}</tag>\n"
+            "  <poster>poster.jpg</poster>\n"
+            "  <thumb>poster.jpg</thumb>\n"
+            "  <fanart>poster.jpg</fanart>\n"
             "</tvshow>\n"
         )
         tvshow_nfo.write_text(tv_xml, encoding="utf-8")
         written += 1
-    elif (plot or "").strip():
-        # 已有 tvshow.nfo 时把占位 plot 刷新为真实简介（保留其余字段）
+    else:
+        # 已有 tvshow.nfo 时刷新简介并补齐缺失字段（保留其余字段）
         try:
             existing = tvshow_nfo.read_text(encoding="utf-8", errors="ignore")
-            if f"<plot>{safe_plot}</plot>" not in existing or f"<outline>{safe_plot}</outline>" not in existing:
+            if True:
                 updated = existing
                 if re.search(r"<plot>.*?</plot>", updated, flags=re.DOTALL):
                     updated = re.sub(
@@ -229,6 +270,20 @@ def write_hc_series_nfo(
                         f"<plot>{safe_plot}</plot>\n  <outline>{safe_plot}</outline>",
                         1,
                     )
+                # 补齐旧版 nfo 缺失的字段（sorttitle/uniqueid/releasedate/tag/海报引用）
+                extras = ""
+                if "<sorttitle>" not in updated:
+                    extras += f"  <sorttitle>{safe_show}</sorttitle>\n"
+                if unique_id and "<uniqueid" not in updated:
+                    extras += _uniqueid_xml(unique_id)
+                if "<releasedate>" not in updated:
+                    extras += f"  <releasedate>{today}</releasedate>\n"
+                if "<tag>" not in updated:
+                    extras += f"  <tag>{safe_genre}</tag>\n  <tag>{safe_studio}</tag>\n"
+                if "<poster>" not in updated:
+                    extras += "  <poster>poster.jpg</poster>\n  <thumb>poster.jpg</thumb>\n  <fanart>poster.jpg</fanart>\n"
+                if extras:
+                    updated = updated.replace("</tvshow>", extras + "</tvshow>", 1)
                 if updated != existing:
                     tvshow_nfo.write_text(updated, encoding="utf-8")
                     written += 1
@@ -238,16 +293,22 @@ def write_hc_series_nfo(
     # 2) 季目录 season.nfo（独立 Season XX 子目录时写入）
     if season_dir.resolve() != show_dir.resolve():
         season_nfo = season_dir / "season.nfo"
-        if not season_nfo.exists():
-            sn_xml = (
-                '<?xml version="1.0" encoding="utf-8" standalone="yes"?>\n'
-                "<season>\n"
-                f"  <title>第 {s_num} 季</title>\n"
-                f"  <seasonnumber>{s_num}</seasonnumber>\n"
-                f"  <year>{year}</year>\n"
-                f"  <premiered>{today}</premiered>\n"
-                "</season>\n"
-            )
+        sn_xml = (
+            '<?xml version="1.0" encoding="utf-8" standalone="yes"?>\n'
+            "<season>\n"
+            f"  <title>第 {s_num} 季</title>\n"
+            f"  <showtitle>{safe_show}</showtitle>\n"
+            f"  <seasonnumber>{s_num}</seasonnumber>\n"
+            + _uniqueid_xml(unique_id)
+            + f"  <year>{year}</year>\n"
+            f"  <premiered>{today}</premiered>\n"
+            f"  <releasedate>{today}</releasedate>\n"
+            f"  <plot>{safe_plot}</plot>\n"
+            f"  <outline>{safe_plot}</outline>\n"
+            "  <poster>../poster.jpg</poster>\n"
+            "</season>\n"
+        )
+        if not season_nfo.exists() or season_nfo.read_text(encoding="utf-8", errors="ignore") != sn_xml:
             season_nfo.write_text(sn_xml, encoding="utf-8")
             written += 1
 
@@ -263,8 +324,6 @@ def write_hc_series_nfo(
         if first_video is None:
             first_video = f
         ep_nfo = f.with_suffix(".nfo")
-        if ep_nfo.exists():
-            continue
         if m_range:
             s_ep, e_ep = int(m_range.group(1)), int(m_range.group(2))
             ep_num = s_ep
@@ -273,18 +332,33 @@ def write_hc_series_nfo(
             assert m_single is not None
             ep_num = int(m_single.group(1))
             ep_title = f"第 {ep_num} 集"
+        runtime = _probe_runtime_minutes(f)
+        ep_uid = f"{unique_id}:s{s_num}e{ep_num}" if unique_id else ""
         ep_xml = (
             '<?xml version="1.0" encoding="utf-8" standalone="yes"?>\n'
             "<episodedetails>\n"
             f"  <title>{xml_escape(ep_title)}</title>\n"
+            f"  <originaltitle>{xml_escape(ep_title)}</originaltitle>\n"
             f"  <showtitle>{safe_show}</showtitle>\n"
-            f"  <season>{s_num}</season>\n"
+            + _uniqueid_xml(ep_uid)
+            + f"  <season>{s_num}</season>\n"
             f"  <episode>{ep_num}</episode>\n"
-            f"  <aired>{today}</aired>\n"
+            + (f"  <displayseason>{s_num}</displayseason>\n  <displayepisode>{e_ep}</displayepisode>\n" if m_range else "")
+            + f"  <aired>{today}</aired>\n"
+            f"  <premiered>{today}</premiered>\n"
+            f"  <releasedate>{today}</releasedate>\n"
+            + (f"  <runtime>{runtime}</runtime>\n" if runtime else "")
+            + f"  <plot>{safe_plot}</plot>\n"
+            f"  <outline>{safe_plot}</outline>\n"
+            f"  <studio>{safe_studio}</studio>\n"
+            f"  <genre>{safe_genre}</genre>\n"
+            f"  <tag>{safe_genre}</tag>\n"
+            "  <thumb>../poster.jpg</thumb>\n"
             "</episodedetails>\n"
         )
-        ep_nfo.write_text(ep_xml, encoding="utf-8")
-        written += 1
+        if not ep_nfo.exists() or ep_nfo.read_text(encoding="utf-8", errors="ignore") != ep_xml:
+            ep_nfo.write_text(ep_xml, encoding="utf-8")
+            written += 1
 
     # 4) 确保主剧目录拥有真实海报 poster.jpg（拦截占位图，缺失时用第 1 集视频抽帧兜底）
     _download_poster_if_missing(poster_url, show_dir / "poster.jpg", proxy_url, fallback_video=first_video)

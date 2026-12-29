@@ -8,7 +8,7 @@
   1) ffmpeg 返回码为 0 且输出文件存在
   2) 合并文件体积 >= 原分集体积之和的 95%
   3) ffprobe 读取的合并总时长与原分集时长之和误差 <= 2.0 秒
-- 合并完成后写入 .merge_manifest.json，保留原始集数供追更系统核对
+- 不再写 .merge_manifest.json：合并卷文件名（E001-E007）自带集数范围，追更计数直接解析文件名
 """
 from __future__ import annotations
 
@@ -336,30 +336,10 @@ def merge_season_dir(
             concat_txt.unlink(missing_ok=True)
             meta_txt.unlink(missing_ok=True)
 
-    # 写入/更新合并清单（保留原始总集数，确保删掉原分集后追更计数不丢失）
-    manifest_path = season_dir / MANIFEST_NAME
-    prev_manifest: dict[str, Any] = {}
-    if manifest_path.exists():
-        try:
-            prev_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except Exception:
-            prev_manifest = {}
-
-    orig_count = max(int(prev_manifest.get("original_ep_count") or 0), len(ep_files))
-    manifest = {
-        "updated_at": int(time.time()),
-        "merge_mode": eff_mode,
-        "merge_value": eff_val,
-        "max_file_mb": eff_max_mb,
-        "target_minutes": eff_val if eff_mode == "duration" else int(target_minutes),
-        "auto_delete_sources": bool(auto_delete_sources),
-        "original_ep_count": orig_count,
-        "merged_groups": (prev_manifest.get("merged_groups") or []) + merged_groups,
-        "kept_single_eps": kept_single_eps,
-        "probe_failed": probe_failed,
-    }
+    # 集数可由合并卷文件名范围解析，不再写 .merge_manifest.json；顺手清理旧版遗留文件
+    orig_count = len(ep_files)
     try:
-        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        (season_dir / MANIFEST_NAME).unlink(missing_ok=True)
     except Exception:
         pass
 

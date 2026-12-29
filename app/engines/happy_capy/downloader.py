@@ -464,6 +464,7 @@ class DownloadManager:
                         str(task.get("poster_url") or ""),
                         proxy_url,
                         plot=series_plot,
+                        unique_id=f"{provider_id}:{item_id}",
                     )
                 except Exception:
                     pass
@@ -650,6 +651,7 @@ class DownloadManager:
                         str(task.get("poster_url") or ""),
                         proxy_url,
                         plot=series_plot,
+                        unique_id=f"{provider_id}:{item_id}",
                     )
                 except Exception:
                     pass

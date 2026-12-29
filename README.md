@@ -2,9 +2,15 @@
 
 插件化多引擎 NAS 媒体下载、在线观看与有声书归档中心（FastAPI + 响应式前端，PC / 手机自适应）。
 
-当前版本：**`v2.13`**（Sunytshine fork，基于上游 blusky0/media-downloader v2.12）
+当前版本：**`v2.14`**（Sunytshine fork，基于上游 blusky0/media-downloader v2.12）
 
 > 本 fork 由 GitHub Actions 自动构建多架构镜像（linux/amd64、linux/arm64）并推送到 GHCR，推送到 `main` 即触发。更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+## v2.14 更新说明（2026-12-29）
+
+- nfo 字段完善（参考 Kodi/Emby 标准 nfo 结构）：tvshow/movie 新增 sorttitle、uniqueid（happycapy 组件:item）、releasedate、tag、poster/thumb/fanart 引用；单集 nfo 新增 originaltitle、plot/outline、runtime（ffprobe 实测分钟数）、premiered/releasedate、thumb，合并卷带 displayseason/displayepisode；season.nfo 新增 showtitle、plot/outline、海报引用。已有旧 nfo 会自动补齐缺失字段，单集/季 nfo 每次刷新为新格式。
+- 通用单视频 nfo（抖音/Telegram/微博等）同步补齐 sorttitle、releasedate、runtime、outline、actor、tag。
+- 合并后不再生成 `.merge_manifest.json`：追更集数改为直接解析合并卷文件名范围（E001-E007 = 7 集），旧目录遗留的 manifest 会在下次合并时自动清理。
 
 ## v2.13 更新说明（2026-12-29）
 

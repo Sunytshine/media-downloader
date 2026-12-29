@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -315,10 +316,17 @@ def count_local_episodes(file_path: str) -> int:
                         return orig
                 except Exception:
                     pass
-            return sum(
-                1 for f in fp.iterdir()
-                if f.is_file() and f.suffix.lower() in (".mp4", ".mkv", ".ts", ".mov", ".webm") and f.stat().st_size > 4096
-            )
+            # 合并卷文件名自带集数范围（E001-E007.mp4 = 7 集），无需 .merge_manifest.json
+            total = 0
+            for f in fp.iterdir():
+                if not (f.is_file() and f.suffix.lower() in (".mp4", ".mkv", ".ts", ".mov", ".webm") and f.stat().st_size > 4096):
+                    continue
+                m = re.match(r"^E(\d{1,5})-E(\d{1,5})\.", f.name, re.IGNORECASE)
+                if m:
+                    total += max(1, int(m.group(2)) - int(m.group(1)) + 1)
+                else:
+                    total += 1
+            return total
         return 1 if fp.stat().st_size > 4096 else 0
     except Exception:
         return 0
