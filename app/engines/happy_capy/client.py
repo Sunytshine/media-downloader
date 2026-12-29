@@ -321,6 +321,7 @@ class HappyCapyClient:
             return await self.get_all_episodes("missav-official", item_id)
         detail = await self.get_detail(provider_id, item_id)
         title = str(detail.get("title") or item_id).strip()
+        description = html.unescape(str(detail.get("description") or "")).strip()
         results: list[dict[str, Any]] = []
         seq = 0
         for season in detail.get("seasons") or []:
@@ -345,6 +346,7 @@ class HappyCapyClient:
                         "resolve_url": str(ep.get("resolveUrl") or ""),
                         "headers": dict(ep.get("customHeaders") or ep.get("headers") or {}),
                         "title": title,
+                        "description": description,
                         "season_number": s_num,
                         "episode_number": ep_num,
                         "episode_title": str(ep.get("title") or f"第{ep_num}集").strip(),

@@ -647,6 +647,7 @@ def _save_work_items(
                     saved_path,
                     title=str(item.get("desc") or saved_path.stem),
                     creator=author_name or "抖音",
+                    plot=str(item.get("desc") or ""),
                     aired=date_tag,
                     platform="TikTok" if "tiktok" in str(task.get("url") or "").lower() else "抖音",
                     source_url=str(task.get("url") or ""),

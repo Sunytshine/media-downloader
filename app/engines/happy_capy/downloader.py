@@ -402,7 +402,7 @@ class DownloadManager:
                 raw_eps = await client.get_all_episodes(provider_id, item_id)
                 if len(raw_eps) >= 2:
                     tagged = _mark_rec_episodes(
-                        [{**e, "title": e.get("title") or e.get("episode_title") or ""} for e in raw_eps],
+                        [{**e, "title": e.get("episode_title") or e.get("title") or ""} for e in raw_eps],
                         provider_id,
                     )
                     non_rec = [e for e in tagged if not e.get("is_rec")]
@@ -414,6 +414,12 @@ class DownloadManager:
 
             if not episodes:
                 raise RuntimeError("未解析到任何可播放分集")
+
+            # 剧集简介（详情接口 description），写入 tvshow.nfo 的 plot
+            series_plot = next(
+                (str(e.get("description") or "").strip() for e in episodes if e.get("description")),
+                "",
+            )
 
             # 单集模式：无数字 ID 后缀，同目录撞名使用 (2) 并在同目录自动归集
             if len(episodes) == 1:
@@ -457,6 +463,7 @@ class DownloadManager:
                         _s_num_single,
                         str(task.get("poster_url") or ""),
                         proxy_url,
+                        plot=series_plot,
                     )
                 except Exception:
                     pass
@@ -511,6 +518,18 @@ class DownloadManager:
                 ep_name = f"E{ep_num:0{pad_w}d}"
                 ep_label = f"[{idx}/{total_eps}集] "
                 existing = series_dir / f"{ep_name}.mp4"
+                if not existing.exists():
+                    for alt_name in (f"E{ep_num:02d}.mp4", f"E{ep_num:03d}.mp4"):
+                        alt = series_dir / alt_name
+                        if alt.exists() and alt.stat().st_size > 4096:
+                            try:
+                                alt.replace(existing)
+                                alt_nfo = alt.with_suffix(".nfo")
+                                if alt_nfo.exists() and not existing.with_suffix(".nfo").exists():
+                                    alt_nfo.replace(existing.with_suffix(".nfo"))
+                            except OSError:
+                                existing = alt
+                            break
                 if existing.exists() and existing.stat().st_size > 4096:
                     skip_cnt += 1
                     total_size += existing.stat().st_size
@@ -630,6 +649,7 @@ class DownloadManager:
                         s_num,
                         str(task.get("poster_url") or ""),
                         proxy_url,
+                        plot=series_plot,
                     )
                 except Exception:
                     pass
