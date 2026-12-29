@@ -292,11 +292,11 @@ async def check_providers_health() -> dict[str, Any]:
         ptitle = p.get("title") or pid
         use_proxy = bool(p.get("use_proxy"))
         proxy_url = str(settings.get("proxy_url") or "") if use_proxy else None
-        # 优先探测 __home__；若失败/空则重试一次或探测第 1 个真实分类，避免偶发超时误判
+        # 优先探测 __home__；若失败/空则重试一次或探测前 2 个真实分类，避免个别空分类误判
         cand_cats: list[tuple[str, str]] = [("__home__", "推荐/最新")]
-        first_cat = (p.get("categories") or [None])[0]
-        if isinstance(first_cat, dict) and first_cat.get("id") and first_cat["id"] != "__home__":
-            cand_cats.append((str(first_cat["id"]), str(first_cat.get("title") or first_cat["id"])))
+        for cat in (p.get("categories") or [])[:2]:
+            if isinstance(cat, dict) and cat.get("id") and cat["id"] != "__home__":
+                cand_cats.append((str(cat["id"]), str(cat.get("title") or cat["id"])))
 
         last_err = ""
         saw_empty = False
@@ -875,6 +875,20 @@ async def browse_category(
             )
             if res.get("items"):
                 set_cached_browse(provider_id, category_id, page, res)
+                # 自愈健康状态：只要实际浏览能刷出内容，且当前记录非 ok，立即更新为 ok
+                if pinfo and pinfo.get("health_status") != "ok":
+                    try:
+                        await asyncio.to_thread(
+                            save_provider_health,
+                            [{
+                                "provider_id": provider_id,
+                                "status": "ok",
+                                "item_count": len(res["items"]),
+                                "error_msg": "",
+                            }],
+                        )
+                    except Exception:
+                        pass
         except Exception as exc:
             # 远端瞬时异常时降级返回旧缓存（若存在），避免白屏
             stale = get_cached_browse(provider_id, category_id, page, allow_stale=True)
