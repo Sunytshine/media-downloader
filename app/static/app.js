@@ -1744,6 +1744,60 @@ async function uqLoad() {
           uqLoad();
         };
         badgeWrap.appendChild(rb);
+        if (t.engine_id === "happy_capy") {
+          const sb = document.createElement("button");
+          sb.type = "button";
+          sb.className = "btn btn-secondary btn-sm";
+          sb.style.padding = "3px 9px";
+          sb.textContent = "换源";
+          sb.onclick = async () => {
+            sb.disabled = true;
+            sb.textContent = "找源中…";
+            try {
+              const d = await api(`${HC_API}/tasks/${t.task_id}/sources`);
+              card.querySelectorAll(".uq-source-list").forEach((el) => el.remove());
+              const list = document.createElement("div");
+              list.className = "uq-source-list";
+              list.style.marginTop = "8px";
+              if (!d.candidates || !d.candidates.length) {
+                list.innerHTML = `<div class="muted">其他组件里没搜到同名条目</div>`;
+              } else {
+                for (const c of d.candidates) {
+                  const row = document.createElement("div");
+                  row.className = "row-between";
+                  row.style.padding = "4px 0";
+                  row.innerHTML = `<span><span class="tag-mini tag-proxy" style="margin:0 6px 0 0">${esc(c.provider_title)}</span>${esc(c.title)} <span class="muted">${esc(c.remark || "")}</span></span>`;
+                  const useBtn = document.createElement("button");
+                  useBtn.type = "button";
+                  useBtn.className = "btn btn-primary btn-sm";
+                  useBtn.style.padding = "3px 9px";
+                  useBtn.textContent = "用这个源重试";
+                  useBtn.onclick = async () => {
+                    useBtn.disabled = true;
+                    try {
+                      await api(`${HC_API}/tasks/${t.task_id}/retry_source`, {
+                        method: "POST",
+                        body: JSON.stringify(c),
+                      });
+                      toast(`已换到「${c.provider_title}」重新加入队列`);
+                    } catch (e) {
+                      toast("换源失败，请稍后再试");
+                    }
+                    uqLoad();
+                  };
+                  row.appendChild(useBtn);
+                  list.appendChild(row);
+                }
+              }
+              card.appendChild(list);
+            } catch (e) {
+              toast("找源失败，请稍后再试");
+            }
+            sb.disabled = false;
+            sb.textContent = "换源";
+          };
+          badgeWrap.appendChild(sb);
+        }
       }
     }
     box.appendChild(card);

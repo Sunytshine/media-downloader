@@ -128,5 +128,51 @@ class EmbyNamingTest(unittest.TestCase):
         self.assertIsNone(parse_episode_filename("poster.jpg"))
 
 
+class RetrySourceTest(unittest.TestCase):
+    def test_retry_source_copies_merge_settings(self) -> None:
+        import importlib
+
+        hc_router = importlib.import_module("app.engines.happy_capy.router")
+
+        old_task = {
+            "id": 27,
+            "provider_id": "hongguo-manju",
+            "provider_title": "红果漫剧",
+            "item_id": "old-item",
+            "title": "五百元，还你一个神秘葬礼",
+            "category_title": "红果漫剧",
+            "poster_url": "http://example.invalid/p.jpg",
+            "episode_index": 1,
+            "merge_enabled": 1,
+            "merge_minutes": 60,
+            "merge_mode": "season",
+            "merge_value": 500,
+            "max_episodes": 0,
+            "max_file_mb": 0,
+        }
+        captured = {}
+
+        def fake_enqueue(payload):
+            captured.update(payload)
+            return 99, "enqueued"
+
+        req = hc_router.RetrySourceRequest(
+            provider_id="duanju-direct",
+            item_id="new-item",
+            provider_title="短剧直达",
+            title="五百元，还你一个神秘葬礼",
+        )
+        with patch.object(hc_router, "get_task", return_value=old_task), patch.object(
+            hc_router, "enqueue_task", side_effect=fake_enqueue
+        ):
+            out = asyncio.run(hc_router.retry_task_with_source(27, req))
+        self.assertEqual(out, {"ok": True, "task_id": 99, "reason": "enqueued"})
+        self.assertEqual(captured["provider_id"], "duanju-direct")
+        self.assertEqual(captured["item_id"], "new-item")
+        self.assertEqual(captured["merge_mode"], "season")
+        self.assertTrue(captured["merge_enabled"])
+        self.assertTrue(captured["force"])
+
+
 if __name__ == "__main__":
     unittest.main()

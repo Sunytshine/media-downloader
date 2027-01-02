@@ -23,6 +23,7 @@ from .db import (
     get_downloaded_keys,
     get_downloaded_map,
     get_provider_proxy,
+    get_task,
     get_stats,
     init_db,
     list_downloaded_items,
@@ -1413,6 +1414,97 @@ async def get_tasks(status: str = Query("all")) -> dict[str, Any]:
 async def retry_task(task_id: int) -> dict[str, Any]:
     update_task(task_id, status="queued", progress=0, speed="", error_msg="", log_tail="")
     return {"ok": True}
+
+
+@router.get("/tasks/{task_id}/sources")
+async def task_sources(task_id: int) -> dict[str, Any]:
+    """换源候选：在其他组件里按原剧名搜索同名条目。"""
+    task = get_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    title = str(task.get("title") or "").strip()
+    providers = load_providers()
+    settings = load_settings()
+    client = HappyCapyClient(settings["widgets_url"])
+
+    async def _search(p: dict[str, Any]) -> list[dict[str, Any]]:
+        pid = str(p.get("id") or "")
+        if not pid:
+            return []
+        ptitle = str(p.get("title") or pid)
+        use_proxy = get_provider_proxy(pid)
+        proxy_url = str(settings.get("proxy_url") or "") if use_proxy else None
+        res = await client.search_one(pid, ptitle, title, page=1, timeout=12.0, proxy_url=proxy_url)
+        out = []
+        for it in res.get("items") or []:
+            iid = str(it.get("item_id") or "")
+            if not iid:
+                continue
+            if pid == str(task.get("provider_id")) and iid == str(task.get("item_id")):
+                continue
+            score = _search_relevance_score(title, str(it.get("title") or ""))
+            if score < 88:
+                continue
+            out.append({
+                "provider_id": pid,
+                "provider_title": ptitle,
+                "item_id": iid,
+                "title": str(it.get("title") or ""),
+                "remark": str(it.get("remark") or ""),
+                "poster_url": str(it.get("poster_url") or ""),
+                "category_title": str(it.get("category_title") or ""),
+                "score": score,
+            })
+        return out
+
+    groups = await asyncio.gather(*[_search(p) for p in providers], return_exceptions=True)
+    candidates: list[dict[str, Any]] = []
+    for g in groups:
+        if isinstance(g, list):
+            candidates.extend(g)
+    candidates.sort(key=lambda c: (-c["score"], c["provider_title"]))
+    return {
+        "task_id": task_id,
+        "title": title,
+        "current_provider_id": str(task.get("provider_id") or ""),
+        "current_provider_title": str(task.get("provider_title") or ""),
+        "candidates": candidates,
+    }
+
+
+class RetrySourceRequest(BaseModel):
+    provider_id: str
+    item_id: str
+    provider_title: str = ""
+    title: str = ""
+    category_title: str = ""
+    poster_url: str = ""
+
+
+@router.post("/tasks/{task_id}/retry_source")
+async def retry_task_with_source(task_id: int, req: RetrySourceRequest) -> dict[str, Any]:
+    """换源重试：用选中的其他组件条目重新入队，沿用原任务的合并设置。"""
+    task = get_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    payload = {
+        "provider_id": req.provider_id,
+        "provider_title": req.provider_title or req.provider_id,
+        "item_id": req.item_id,
+        "title": req.title or str(task.get("title") or ""),
+        "category_title": req.category_title or str(task.get("category_title") or ""),
+        "poster_url": req.poster_url or str(task.get("poster_url") or ""),
+        "episode_index": int(task.get("episode_index") or 1),
+        "merge_enabled": bool(task.get("merge_enabled")),
+        "merge_minutes": int(task.get("merge_minutes") or 60),
+        "merge_mode": str(task.get("merge_mode") or "duration"),
+        "merge_value": int(task.get("merge_value") or task.get("merge_minutes") or 60),
+        "max_episodes": int(task.get("max_episodes") or 0),
+        "max_file_mb": int(task.get("max_file_mb") or 0),
+        "force": True,
+    }
+    new_id, reason = enqueue_task(payload)
+    return {"ok": True, "task_id": new_id, "reason": reason}
 
 
 @router.post("/tasks/{task_id}/cancel")

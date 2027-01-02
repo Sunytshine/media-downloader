@@ -2,6 +2,10 @@
 
 本仓库为 [blusky0/media-downloader](https://github.com/blusky0/media-downloader) 的 fork，镜像由 GitHub Actions 自动构建并推送到 `ghcr.io/sunytshine/media-downloader`（`latest` + 短 SHA 标签，linux/amd64、linux/arm64）。
 
+## v2.17（2027-01-02，fork）
+
+- 统一下载队列失败/已取消的 Happy Capy 任务新增「换源」按钮：自动在其他组件里按剧名搜索同名条目，选一个源即可用该源重新入队下载（沿用原任务合并设置，已下载集自动跳过）。
+
 ## v2.16（2027-01-02，fork）
 
 - 统一下载队列中失败/已取消的 Happy Capy 与通用下载任务新增「重试」按钮，点击后重新入队（Happy Capy 重试自动跳过已下载集，只补缺集）。

@@ -2,9 +2,13 @@
 
 插件化多引擎 NAS 媒体下载、在线观看与有声书归档中心（FastAPI + 响应式前端，PC / 手机自适应）。
 
-当前版本：**`v2.16`**（Sunytshine fork，基于上游 blusky0/media-downloader v2.12）
+当前版本：**`v2.17`**（Sunytshine fork，基于上游 blusky0/media-downloader v2.12）
 
 > 本 fork 由 GitHub Actions 自动构建多架构镜像（linux/amd64、linux/arm64）并推送到 GHCR，推送到 `main` 即触发。更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+## v2.17 更新说明（2027-01-02）
+
+- 统一下载队列失败/已取消的 Happy Capy 任务新增「换源」按钮：自动在其他组件里按剧名搜索同名条目，选一个源即可换源重试（沿用原任务合并设置，已下载集自动跳过），某个组件源挂了不用再手动去别的组件重新找剧。
 
 ## v2.16 更新说明（2027-01-02）
 
