@@ -2,9 +2,13 @@
 
 插件化多引擎 NAS 媒体下载、在线观看与有声书归档中心（FastAPI + 响应式前端，PC / 手机自适应）。
 
-当前版本：**`v2.17`**（Sunytshine fork，基于上游 blusky0/media-downloader v2.12）
+当前版本：**`v2.18`**（Sunytshine fork，基于上游 blusky0/media-downloader v2.12）
 
 > 本 fork 由 GitHub Actions 自动构建多架构镜像（linux/amd64、linux/arm64）并推送到 GHCR，推送到 `main` 即触发。更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+## v2.18 更新说明（2027-01-02）
+
+- 打开统一下载队列时，失败/已取消任务自动刷新其他源候选并直接展示，不用先点按钮；「刷新源」可强制重新搜索，候选结果有缓存，轮询不重复搜。
 
 ## v2.17 更新说明（2027-01-02）
 

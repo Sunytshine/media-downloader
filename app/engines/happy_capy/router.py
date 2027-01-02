@@ -1416,13 +1416,31 @@ async def retry_task(task_id: int) -> dict[str, Any]:
     return {"ok": True}
 
 
+_SOURCES_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_SOURCES_CACHE_TTL = 600.0
+
+
 @router.get("/tasks/{task_id}/sources")
-async def task_sources(task_id: int) -> dict[str, Any]:
-    """换源候选：在其他组件里按原剧名搜索同名条目。"""
+async def task_sources(task_id: int, refresh: bool = Query(False)) -> dict[str, Any]:
+    """换源候选：在其他组件里按原剧名搜索同名条目（结果缓存 10 分钟，refresh=1 强制刷新）。"""
+    import time as _time
+
     task = get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
     title = str(task.get("title") or "").strip()
+    cache_key = f"{task.get('provider_id')}::{task.get('item_id')}::{title}"
+    if not refresh:
+        hit = _SOURCES_CACHE.get(cache_key)
+        if hit and _time.time() - hit[0] < _SOURCES_CACHE_TTL:
+            return {
+                "task_id": task_id,
+                "title": title,
+                "current_provider_id": str(task.get("provider_id") or ""),
+                "current_provider_title": str(task.get("provider_title") or ""),
+                "candidates": hit[1],
+                "cached": True,
+            }
     providers = load_providers()
     settings = load_settings()
     client = HappyCapyClient(settings["widgets_url"])
@@ -1463,12 +1481,14 @@ async def task_sources(task_id: int) -> dict[str, Any]:
         if isinstance(g, list):
             candidates.extend(g)
     candidates.sort(key=lambda c: (-c["score"], c["provider_title"]))
+    _SOURCES_CACHE[cache_key] = (_time.time(), candidates)
     return {
         "task_id": task_id,
         "title": title,
         "current_provider_id": str(task.get("provider_id") or ""),
         "current_provider_title": str(task.get("provider_title") or ""),
         "candidates": candidates,
+        "cached": False,
     }
 
 

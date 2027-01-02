@@ -1695,6 +1695,8 @@ function fmtUnixTime(ts) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+const _uqSourcesCache = new Map();
+
 async function uqLoad() {
   const d = await api(`/api/tasks/unified?engine=${$("uqEngine").value}&status=${$("uqStatus").value}`);
   const box = $("uqList");
@@ -1749,12 +1751,26 @@ async function uqLoad() {
           sb.type = "button";
           sb.className = "btn btn-secondary btn-sm";
           sb.style.padding = "3px 9px";
-          sb.textContent = "换源";
-          sb.onclick = async () => {
+          sb.textContent = "刷新源";
+          const loadSources = async (forceRefresh) => {
+            if (!forceRefresh && _uqSourcesCache.has(t.task_id)) {
+              renderSources(_uqSourcesCache.get(t.task_id));
+              return;
+            }
             sb.disabled = true;
             sb.textContent = "找源中…";
             try {
-              const d = await api(`${HC_API}/tasks/${t.task_id}/sources`);
+              const d = await api(`${HC_API}/tasks/${t.task_id}/sources${forceRefresh ? "?refresh=1" : ""}`);
+              _uqSourcesCache.set(t.task_id, d.candidates || []);
+              renderSources(d.candidates || []);
+            } catch (e) {
+              if (forceRefresh) toast("找源失败，请稍后再试");
+            }
+            sb.disabled = false;
+            sb.textContent = "刷新源";
+          };
+          const renderSources = (candidates) => {
+              const d = { candidates };
               card.querySelectorAll(".uq-source-list").forEach((el) => el.remove());
               const list = document.createElement("div");
               list.className = "uq-source-list";
@@ -1779,6 +1795,7 @@ async function uqLoad() {
                         method: "POST",
                         body: JSON.stringify(c),
                       });
+                      _uqSourcesCache.delete(t.task_id);
                       toast(`已换到「${c.provider_title}」重新加入队列`);
                     } catch (e) {
                       toast("换源失败，请稍后再试");
@@ -1790,13 +1807,11 @@ async function uqLoad() {
                 }
               }
               card.appendChild(list);
-            } catch (e) {
-              toast("找源失败，请稍后再试");
-            }
-            sb.disabled = false;
-            sb.textContent = "换源";
           };
+          sb.onclick = () => loadSources(true);
           badgeWrap.appendChild(sb);
+          // 打开队列就自动刷新其他源，不用先点按钮
+          loadSources(false);
         }
       }
     }
