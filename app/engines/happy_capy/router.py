@@ -1324,17 +1324,6 @@ async def enqueue_items(req: EnqueueRequest) -> dict[str, Any]:
             requeued += 1
         else:
             skipped += 1
-            if reason == "already_downloaded" and is_from_search(item.category_title):
-                src = done_lookup.get((item.provider_id, item.item_id), "")
-                if src:
-                    from pathlib import Path
-                    lp = create_search_hardlink(
-                        Path(src),
-                        extract_search_keyword(item.category_title),
-                        sanitize_name(item.title, 100),
-                    )
-                    if lp:
-                        linked += 1
     return {"enqueued": enqueued, "requeued": requeued, "skipped": skipped, "linked": linked}
 
 

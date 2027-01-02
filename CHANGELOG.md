@@ -2,6 +2,11 @@
 
 本仓库为 [blusky0/media-downloader](https://github.com/blusky0/media-downloader) 的 fork，镜像由 GitHub Actions 自动构建并推送到 `ghcr.io/sunytshine/media-downloader`（`latest` + 短 SHA 标签，linux/amd64、linux/arm64）。
 
+## v2.21（2027-01-02，fork）
+
+- 移除下载前冗余的 `build_output_dir(...).mkdir()` 与搜索硬链接目录创建逻辑，彻底不再自动生成无用的 `推荐 最新`、`搜索` 等空文件夹或污染 Emby 媒体库的 `搜索/` 目录。
+- 精简并合并 Happy Capy「目录保存模板」中重复/失效的选项（旧 `平铺 / 标题.mp4` 实际行为与「去掉组件，保留剧名与季」完全一致，旧 `组件 / 类别` 实际也不按分类拆分），统一为清晰的两项：`组件 / 剧名 / Season 01`（`provider`）与 `剧名 / Season 01（去掉组件，平铺剧集）`（`show_season`），并自动兼容旧配置值。
+
 ## v2.20（2027-01-02，fork）
 
 - 统一下载队列（Happy Capy 与通用下载）每条任务新增「删除」按钮与确认弹窗（`#uqDeleteModal`），支持选择「仅删除记录」或「删除记录并删文件夹」。

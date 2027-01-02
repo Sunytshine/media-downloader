@@ -166,6 +166,11 @@ def load_global_settings(include_secrets: bool = False) -> dict[str, Any]:
                         data[k] = v
         except Exception:
             pass
+    tpl = str(data.get("hc_folder_template") or "provider")
+    if tpl in ("flat", "show_season"):
+        data["hc_folder_template"] = "show_season"
+    else:
+        data["hc_folder_template"] = "provider"
     return data if include_secrets else _mask_settings(data)
 
 

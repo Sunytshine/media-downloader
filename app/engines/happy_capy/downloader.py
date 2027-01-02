@@ -39,28 +39,26 @@ def sanitize_name(name: str, max_len: int = 120) -> str:
     return cleaned[:max_len].rstrip(" .")
 
 
+def normalize_folder_template(folder_template: str) -> str:
+    """将历史模板值归一化为当前仅有的两种真实目录结构：provider 或 show_season。"""
+    tpl = str(folder_template or "provider").strip().lower()
+    if tpl in ("show_season", "flat"):
+        return "show_season"
+    return "provider"
+
+
 def build_output_dir(
     provider_title: str,
     category_title: str,
     folder_template: str,
 ) -> Path:
-    """根据模板构建目标保存目录（搜索来源统一回落到组件根目录/原分类，不建搜索关键词碎片目录）。"""
-    if folder_template in ("flat", "show_season"):
-        return DOWNLOAD_DIR
-    p_dir = sanitize_name(provider_title, 60)
-    if folder_template == "provider" or not category_title:
-        return DOWNLOAD_DIR / p_dir
-    clean_cat = category_title.strip()
-    if clean_cat.startswith(("搜索:", "搜索-")):
-        # 搜索结果不建“搜索-关键词”子目录，优先回落到组件默认分类目录
-        return DOWNLOAD_DIR / p_dir / "推荐 最新"
-    c_dir = sanitize_name(clean_cat.replace(":", "-"), 60)
-    return DOWNLOAD_DIR / p_dir / c_dir
+    """根据模板构建目标根目录（绝不再生成“推荐 最新”或分类/搜索空子目录）。"""
+    return build_series_root(provider_title, folder_template)
 
 
 def build_series_root(provider_title: str, folder_template: str) -> Path:
-    """根据目录保存模板决定剧集根目录：show_season/flat 去掉组件层，其余保留组件层。"""
-    if folder_template in ("show_season", "flat"):
+    """根据目录保存模板决定剧集根目录：show_season（含旧 flat）去掉组件层，provider 保留组件层。"""
+    if normalize_folder_template(folder_template) == "show_season":
         return DOWNLOAD_DIR
     return DOWNLOAD_DIR / sanitize_name(provider_title, 60)
 
@@ -435,13 +433,7 @@ class DownloadManager:
             use_proxy = get_provider_proxy(provider_id)
             proxy_url = str(settings.get("proxy_url") or "").strip() if use_proxy else ""
             threads = max(1, min(int(settings.get("segment_threads", 6)), 16))
-            folder_template = str(settings.get("folder_template", "provider"))
-            out_dir = build_output_dir(
-                provider_title,
-                category_title,
-                folder_template,
-            )
-            out_dir.mkdir(parents=True, exist_ok=True)
+            folder_template = normalize_folder_template(str(settings.get("folder_template", "provider")))
             show_name = sanitize_name(title, 100)
             max_eps_limit = max(0, int(task.get("max_episodes") or 0))
             merge_enabled = bool(task.get("merge_enabled"))
@@ -529,13 +521,8 @@ class DownloadManager:
                 if done_rec and not bool(task.get("force")):
                     existing_fp = Path(str(done_rec["file_path"]))
                     if existing_fp.is_file() and existing_fp.stat().st_size > 1024:
-                        link_note = ""
-                        if is_from_search(category_title):
-                            lp = create_search_hardlink(existing_fp, extract_search_keyword(category_title), show_name)
-                            if lp:
-                                link_note = "（已硬链接至搜索目录）"
                         update_task(
-                            tid, status="completed", progress=100, speed=f"已存在跳过{link_note}",
+                            tid, status="completed", progress=100, speed="已存在跳过",
                             file_path=str(existing_fp), file_size=existing_fp.stat().st_size, error_msg="",
                         )
                         return
@@ -572,14 +559,9 @@ class DownloadManager:
                     )
                 except Exception:
                     pass
-                link_note = ""
-                if is_from_search(category_title):
-                    lp = create_search_hardlink(final_file, extract_search_keyword(category_title), show_name)
-                    if lp:
-                        link_note = "（已硬链接至搜索目录）"
                 mark_downloaded(provider_id, item_id, title, str(_season_dir), size, episode_count=1)
                 update_task(
-                    tid, status="completed", progress=100, speed=f"完成{link_note}",
+                    tid, status="completed", progress=100, speed="完成",
                     file_path=str(_season_dir), file_size=size, error_msg="",
                 )
                 return
@@ -769,18 +751,13 @@ class DownloadManager:
                 except Exception:
                     pass
 
-                link_note = ""
-                if is_from_search(category_title):
-                    lp = create_search_hardlink(series_dir, extract_search_keyword(category_title), show_name)
-                    if lp:
-                        link_note = "，已硬链接至搜索目录"
                 # 即使原分集已校验删除，也保留原始下载集数供追更比对
                 mark_downloaded(provider_id, item_id, title, str(series_dir), total_size, episode_count=ok_cnt)
                 update_task(
                     tid,
                     status="completed",
                     progress=100,
-                    speed=f"全部完成（共 {total_eps} 集，跳过 {skip_cnt} 集{merge_note}{link_note}）",
+                    speed=f"全部完成（共 {total_eps} 集，跳过 {skip_cnt} 集{merge_note}）",
                     file_path=str(series_dir),
                     file_size=total_size,
                     error_msg="",

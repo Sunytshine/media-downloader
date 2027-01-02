@@ -2072,7 +2072,8 @@ async function loadSettings() {
   if ($("setGlobalMinFreeGb")) {
     $("setGlobalMinFreeGb").value = s.global_min_free_gb !== undefined ? s.global_min_free_gb : (s.hc_min_free_gb !== undefined ? s.hc_min_free_gb : 100);
   }
-  $("setHcFolder").value = s.hc_folder_template;
+  const rawTpl = String(s.hc_folder_template || "provider");
+  $("setHcFolder").value = (rawTpl === "flat" || rawTpl === "show_season") ? "show_season" : "provider";
   $("setGenConc").value = s.generic_max_concurrent;
   $("setGenSubdir").value = s.generic_subdir;
   $("genSubdir").value = s.generic_subdir;

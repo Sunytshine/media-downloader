@@ -233,7 +233,13 @@ class FolderTemplateAndDeleteMediaTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             with patch.object(dl, "DOWNLOAD_DIR", root):
+                self.assertEqual(dl.normalize_folder_template("flat"), "show_season")
+                self.assertEqual(dl.normalize_folder_template("show_season"), "show_season")
+                self.assertEqual(dl.normalize_folder_template("provider_category"), "provider")
+                self.assertEqual(dl.normalize_folder_template("provider"), "provider")
                 self.assertEqual(dl.build_series_root("红果短剧", "show_season"), root)
+                self.assertEqual(dl.build_series_root("红果短剧", "flat"), root)
+                self.assertEqual(dl.build_output_dir("红果短剧", "搜索:厨神", "provider_category"), root / "红果短剧")
                 self.assertEqual(dl.build_output_dir("红果短剧", "热门", "show_season"), root)
                 self.assertEqual(dl.build_series_root("红果短剧", "provider"), root / "红果短剧")
                 self.assertEqual(dl.build_series_root("红果短剧", "provider_category"), root / "红果短剧")
