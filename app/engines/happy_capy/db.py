@@ -614,6 +614,22 @@ def reset_interrupted_tasks() -> None:
             conn.close()
 
 
+def delete_downloaded_record(provider_id: str, item_id: str) -> None:
+    """删除单条已下载去重记录（用于删除任务连带删文件后允许重新下载）。"""
+    if not provider_id or not item_id:
+        return
+    with _LOCK:
+        conn = _connect()
+        try:
+            conn.execute(
+                "DELETE FROM downloaded_items WHERE provider_id = ? AND item_id = ?",
+                (str(provider_id), str(item_id)),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
 def delete_task(task_id: int) -> None:
     """删除任务记录（不删已下载文件）。"""
     with _LOCK:

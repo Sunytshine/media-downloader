@@ -45,7 +45,7 @@ def build_output_dir(
     folder_template: str,
 ) -> Path:
     """根据模板构建目标保存目录（搜索来源统一回落到组件根目录/原分类，不建搜索关键词碎片目录）。"""
-    if folder_template == "flat":
+    if folder_template in ("flat", "show_season"):
         return DOWNLOAD_DIR
     p_dir = sanitize_name(provider_title, 60)
     if folder_template == "provider" or not category_title:
@@ -56,6 +56,106 @@ def build_output_dir(
         return DOWNLOAD_DIR / p_dir / "推荐 最新"
     c_dir = sanitize_name(clean_cat.replace(":", "-"), 60)
     return DOWNLOAD_DIR / p_dir / c_dir
+
+
+def build_series_root(provider_title: str, folder_template: str) -> Path:
+    """根据目录保存模板决定剧集根目录：show_season/flat 去掉组件层，其余保留组件层。"""
+    if folder_template in ("show_season", "flat"):
+        return DOWNLOAD_DIR
+    return DOWNLOAD_DIR / sanitize_name(provider_title, 60)
+
+
+_MEDIA_EXTS = frozenset({
+    ".mp4", ".mkv", ".mov", ".m4v", ".ts", ".webm", ".flv", ".avi",
+    ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".wav",
+})
+
+
+def _is_season_dir_name(name: str) -> bool:
+    return name.strip().lower().startswith("season ")
+
+
+def _dir_has_only_metadata(d: Path) -> bool:
+    """判断目录中是否已无任何子目录和音视频文件（仅剩空目录或 nfo/海报等元数据）。"""
+    try:
+        for child in d.iterdir():
+            if child.is_dir():
+                return False
+            if child.suffix.lower() in _MEDIA_EXTS:
+                return False
+        return True
+    except OSError:
+        return False
+
+
+def delete_task_media(file_path: str, download_root: Path | None = None) -> dict[str, Any]:
+    """安全删除任务对应的本地文件或季/剧集目录（绝不越界删除下载根目录或组件根目录）。"""
+    raw = (file_path or "").strip()
+    if not raw:
+        return {"deleted": False, "path": "", "reason": "no_path"}
+    root = (download_root or DOWNLOAD_DIR).resolve()
+    try:
+        target = Path(raw).resolve()
+    except OSError as exc:
+        return {"deleted": False, "path": raw, "reason": f"invalid_path:{exc}"}
+
+    if target == root or root not in target.parents:
+        return {"deleted": False, "path": str(target), "reason": "outside_root"}
+    if target == root / "搜索":
+        return {"deleted": False, "path": str(target), "reason": "protected_path"}
+    if not target.exists():
+        return {"deleted": False, "path": str(target), "reason": "not_found"}
+
+    deleted_path = str(target)
+    try:
+        if target.is_dir():
+            # 防护：如果直接指向 DOWNLOAD_DIR 的一级子目录且内部包含非 Season 子目录，视为组件根目录，拒绝整目录删除
+            if target.parent == root and not _is_season_dir_name(target.name):
+                has_non_season_subdir = any(
+                    c.is_dir() and not _is_season_dir_name(c.name)
+                    for c in target.iterdir()
+                )
+                if has_non_season_subdir:
+                    return {"deleted": False, "path": str(target), "reason": "protected_provider_root"}
+            shutil.rmtree(target)
+            # 若删的是 Season XX 季目录，且其父剧集目录已无其他季和音视频文件，一并清理剧集目录
+            parent = target.parent
+            if (
+                _is_season_dir_name(target.name)
+                and parent != root
+                and root in parent.parents
+                and parent.is_dir()
+                and _dir_has_only_metadata(parent)
+            ):
+                shutil.rmtree(parent)
+                deleted_path = str(parent)
+        else:
+            target.unlink(missing_ok=True)
+            nfo = target.with_suffix(".nfo")
+            if nfo.is_file():
+                nfo.unlink(missing_ok=True)
+            parent = target.parent
+            if (
+                _is_season_dir_name(parent.name)
+                and parent != root
+                and root in parent.parents
+                and parent.is_dir()
+                and _dir_has_only_metadata(parent)
+            ):
+                shutil.rmtree(parent)
+                deleted_path = str(parent)
+                grand = parent.parent
+                if (
+                    grand != root
+                    and root in grand.parents
+                    and grand.is_dir()
+                    and _dir_has_only_metadata(grand)
+                ):
+                    shutil.rmtree(grand)
+                    deleted_path = str(grand)
+        return {"deleted": True, "path": deleted_path, "reason": "ok"}
+    except OSError as exc:
+        return {"deleted": False, "path": str(target), "reason": f"os_error:{exc}"}
 
 
 def is_from_search(category_title: str) -> bool:
@@ -335,10 +435,11 @@ class DownloadManager:
             use_proxy = get_provider_proxy(provider_id)
             proxy_url = str(settings.get("proxy_url") or "").strip() if use_proxy else ""
             threads = max(1, min(int(settings.get("segment_threads", 6)), 16))
+            folder_template = str(settings.get("folder_template", "provider"))
             out_dir = build_output_dir(
                 provider_title,
                 category_title,
-                str(settings.get("folder_template", "provider_category")),
+                folder_template,
             )
             out_dir.mkdir(parents=True, exist_ok=True)
             show_name = sanitize_name(title, 100)
@@ -439,12 +540,12 @@ class DownloadManager:
                         )
                         return
 
-                # 单部视频也统一按 Emby 剧集结构归档：HappyCapy/<组件名>/<视频名>/Season 01/<视频名> - S01E01.mp4
+                # 单部视频也统一按 Emby 剧集结构归档：`<series_root>/<视频名>/Season 01/<视频名> - S01E01.mp4`
                 from .seasons import parse_season_info as _psi_single
                 _si_single = _psi_single(title)
                 _show_base = _si_single.get("canonical_base") or _si_single.get("base_title") or show_name
                 _s_num_single = int(_si_single.get("season_num") or 1)
-                _show_dir = DOWNLOAD_DIR / sanitize_name(provider_title, 60) / sanitize_name(_show_base, 80)
+                _show_dir = build_series_root(provider_title, folder_template) / sanitize_name(_show_base, 80)
                 _season_dir = _show_dir / f"Season {_s_num_single:02d}"
                 _season_dir.mkdir(parents=True, exist_ok=True)
                 from .naming import episode_stem as _ep_stem_single
@@ -483,10 +584,10 @@ class DownloadManager:
                 )
                 return
 
-            # 多集模式：统一按 Emby 标准归档至 `HappyCapy/<组件名>/<主剧名>/Season XX/`（绝不按热播榜/推荐最新等榜单拆分）
+            # 多集模式：按目录保存模板归档（show_season 去掉组件层，其余保留组件层，均按 Emby Season XX 组织）
             from .seasons import parse_season_info
             sinfo = parse_season_info(title)
-            series_root = DOWNLOAD_DIR / sanitize_name(provider_title, 60)
+            series_root = build_series_root(provider_title, folder_template)
             series_root.mkdir(parents=True, exist_ok=True)
             done_rec = get_downloaded_record(provider_id, item_id)
             if done_rec and Path(str(done_rec.get("file_path") or "")).is_dir():

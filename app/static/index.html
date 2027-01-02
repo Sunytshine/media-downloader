@@ -982,6 +982,7 @@
               <select id="setHcFolder">
                 <option value="provider_category">组件 / 类别 / 标题.mp4</option>
                 <option value="provider">组件 / 标题.mp4</option>
+                <option value="show_season">标题 / 季（无组件，如 剧名 / Season 01）</option>
                 <option value="flat">平铺 / 标题.mp4</option>
               </select>
             </label>
@@ -1545,6 +1546,28 @@
     <div class="modal-body">
       <div id="uqSrcFilters" class="hcp-chip-bar" style="margin-bottom:10px;"></div>
       <div id="uqSrcList" class="uq-src-list"></div>
+    </div>
+  </div>
+</div>
+
+<div id="uqDeleteModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-card uq-del-modal-card">
+    <div class="modal-head">
+      <strong id="uqDelModalTitle">删除任务</strong>
+      <button id="uqDelCloseBtn" type="button" class="btn btn-ghost btn-sm">关闭</button>
+    </div>
+    <div class="modal-body">
+      <div id="uqDelTaskName" style="font-weight:600;margin-bottom:8px;word-break:break-word;"></div>
+      <div id="uqDelActiveWarn" class="uq-del-warn hidden">该任务正在队列/下载中，删除前将自动取消下载。</div>
+      <div id="uqDelPathBox" class="uq-del-path-box hidden">
+        <div class="muted" style="font-size:12px;margin-bottom:4px;">对应本地路径（若删除整个季目录且剧集目录无其他季，将一并清理空的剧集目录）：</div>
+        <div id="uqDelPathText" class="uq-del-path-text"></div>
+      </div>
+      <div class="uq-del-actions">
+        <button id="uqDelCancelBtn" type="button" class="btn btn-ghost btn-sm">取消</button>
+        <button id="uqDelRecordBtn" type="button" class="btn btn-secondary btn-sm">仅删除记录</button>
+        <button id="uqDelWithFilesBtn" type="button" class="btn btn-danger btn-sm">删除记录并删文件夹</button>
+      </div>
     </div>
   </div>
 </div>

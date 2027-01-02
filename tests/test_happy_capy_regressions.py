@@ -226,5 +226,109 @@ class RetrySourceTest(unittest.TestCase):
         self.assertEqual(cand["remark"], "全79集")
 
 
+class FolderTemplateAndDeleteMediaTest(unittest.TestCase):
+    def test_show_season_template_removes_provider_layer(self) -> None:
+        from app.engines.happy_capy import downloader as dl
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.object(dl, "DOWNLOAD_DIR", root):
+                self.assertEqual(dl.build_series_root("红果短剧", "show_season"), root)
+                self.assertEqual(dl.build_output_dir("红果短剧", "热门", "show_season"), root)
+                self.assertEqual(dl.build_series_root("红果短剧", "provider"), root / "红果短剧")
+                self.assertEqual(dl.build_series_root("红果短剧", "provider_category"), root / "红果短剧")
+
+    def test_delete_task_media_cleans_season_and_empty_show_dir(self) -> None:
+        from app.engines.happy_capy.downloader import delete_task_media
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # Single season under show_season layout: <root>/<剧名>/Season 01
+            show = root / "龙赴旧都"
+            s1 = show / "Season 01"
+            s1.mkdir(parents=True)
+            (s1 / "龙赴旧都 - S01E01.mp4").write_bytes(b"video")
+            (show / "tvshow.nfo").write_text("<tvshow/>", encoding="utf-8")
+            (show / "poster.jpg").write_bytes(b"img")
+
+            res = delete_task_media(str(s1), download_root=root)
+            self.assertTrue(res["deleted"])
+            self.assertEqual(res["reason"], "ok")
+            self.assertFalse(s1.exists())
+            self.assertFalse(show.exists())
+
+    def test_delete_task_media_preserves_other_seasons(self) -> None:
+        from app.engines.happy_capy.downloader import delete_task_media
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            show = root / "红果短剧" / "全球终考"
+            s1 = show / "Season 01"
+            s2 = show / "Season 02"
+            s1.mkdir(parents=True)
+            s2.mkdir(parents=True)
+            (s1 / "全球终考 - S01E01.mp4").write_bytes(b"v1")
+            (s2 / "全球终考 - S02E01.mp4").write_bytes(b"v2")
+            (show / "tvshow.nfo").write_text("<tvshow/>", encoding="utf-8")
+
+            res = delete_task_media(str(s1), download_root=root)
+            self.assertTrue(res["deleted"])
+            self.assertFalse(s1.exists())
+            self.assertTrue(s2.exists())
+            self.assertTrue((show / "tvshow.nfo").exists())
+
+    def test_delete_task_media_blocks_unsafe_paths(self) -> None:
+        from app.engines.happy_capy.downloader import delete_task_media
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "HappyCapy"
+            prov = root / "红果短剧"
+            (prov / "剧A" / "Season 01").mkdir(parents=True)
+            outside = Path(td) / "outside"
+            outside.mkdir()
+
+            self.assertFalse(delete_task_media(str(root), download_root=root)["deleted"])
+            self.assertEqual(delete_task_media(str(outside), download_root=root)["reason"], "outside_root")
+            self.assertEqual(delete_task_media(str(prov), download_root=root)["reason"], "protected_provider_root")
+            self.assertTrue(prov.exists())
+
+    def test_remove_task_endpoint_with_delete_files(self) -> None:
+        import importlib
+        hc_router = importlib.import_module("app.engines.happy_capy.router")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            s1 = root / "红果短剧" / "测试剧" / "Season 01"
+            s1.mkdir(parents=True)
+            (s1 / "测试剧 - S01E01.mp4").write_bytes(b"12345")
+            fake_task = {
+                "id": 77,
+                "provider_id": "hongguo",
+                "item_id": "item-77",
+                "status": "failed",
+                "file_path": str(s1),
+            }
+            deleted_ids = []
+            dedup_deleted = []
+
+            with patch.object(hc_router, "get_task", return_value=fake_task), patch.object(
+                hc_router, "delete_task", side_effect=lambda tid: deleted_ids.append(tid)
+            ), patch.object(
+                hc_router, "delete_downloaded_record", side_effect=lambda p, i: dedup_deleted.append((p, i))
+            ), patch.object(
+                hc_router, "delete_task_media", side_effect=lambda fp: __import__(
+                    "app.engines.happy_capy.downloader", fromlist=["delete_task_media"]
+                ).delete_task_media(fp, download_root=root)
+            ):
+                res = asyncio.run(hc_router.remove_task(77, delete_files=True))
+
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["deleted_files"])
+            self.assertEqual(deleted_ids, [77])
+            self.assertEqual(dedup_deleted, [("hongguo", "item-77")])
+            self.assertFalse(s1.exists())
+            self.assertFalse(s1.parent.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

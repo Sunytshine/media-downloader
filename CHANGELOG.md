@@ -2,6 +2,12 @@
 
 本仓库为 [blusky0/media-downloader](https://github.com/blusky0/media-downloader) 的 fork，镜像由 GitHub Actions 自动构建并推送到 `ghcr.io/sunytshine/media-downloader`（`latest` + 短 SHA 标签，linux/amd64、linux/arm64）。
 
+## v2.20（2027-01-02，fork）
+
+- 统一下载队列（Happy Capy 与通用下载）每条任务新增「删除」按钮与确认弹窗（`#uqDeleteModal`），支持选择「仅删除记录」或「删除记录并删文件夹」。
+- `DELETE /api/engines/happy_capy/tasks/{task_id}?delete_files=true` 支持安全校验并删除对应季/剧集目录（单季剧连带清理仅剩元数据的剧集目录，多季剧保留其他季，同步移除去重记录，防止越界误删根目录或组件目录）；通用下载 `DELETE /api/engines/generic/tasks/{tid}?delete_files=true` 同步支持。
+- Happy Capy「目录保存模板」新增 `标题 / 季（无组件，如 剧名 / Season 01）`（`show_season`），下载器实际生效去掉组件层目录，仅保留剧名与对应季目录。
+
 ## v2.19（2027-01-02，fork）
 
 - 统一下载队列「换源 / 刷新源」改为独立图文弹窗（`#uqSourcesModal`），不再把长串纯文字候选堆在任务卡片里。

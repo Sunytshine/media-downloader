@@ -1758,8 +1758,100 @@ async function uqLoad() {
         }
       }
     }
+    if (retryApi) {
+      const badgeWrap = card.querySelector(".row-between > div:last-child");
+      if (badgeWrap) {
+        const db = document.createElement("button");
+        db.type = "button";
+        db.className = "btn btn-ghost btn-sm uq-del-btn";
+        db.style.padding = "3px 9px";
+        db.textContent = "删除";
+        db.onclick = () => uqOpenDeleteModal(t, retryApi);
+        badgeWrap.appendChild(db);
+      }
+    }
     box.appendChild(card);
   }
+}
+
+let _uqDelEscHandler = null;
+
+function uqOpenDeleteModal(task, apiBase) {
+  const modal = $("uqDeleteModal");
+  const nameEl = $("uqDelTaskName");
+  const warnEl = $("uqDelActiveWarn");
+  const pathBox = $("uqDelPathBox");
+  const pathText = $("uqDelPathText");
+  const closeBtn = $("uqDelCloseBtn");
+  const cancelBtn = $("uqDelCancelBtn");
+  const recBtn = $("uqDelRecordBtn");
+  const filesBtn = $("uqDelWithFilesBtn");
+  if (!modal || !recBtn || !filesBtn) return;
+
+  const isActive = ["queued", "resolving", "downloading"].includes(String(task.status || ""));
+  const fp = String(task.file_path || "").trim();
+
+  if (nameEl) nameEl.textContent = task.title || `任务 #${task.task_id}`;
+  if (warnEl) warnEl.classList.toggle("hidden", !isActive);
+  if (pathBox) pathBox.classList.toggle("hidden", !fp);
+  if (pathText) pathText.textContent = fp;
+  filesBtn.classList.toggle("hidden", !fp);
+  recBtn.disabled = false;
+  filesBtn.disabled = false;
+  recBtn.textContent = "仅删除记录";
+  filesBtn.textContent = "删除记录并删文件夹";
+
+  const close = () => {
+    modal.classList.add("hidden");
+    if (_uqDelEscHandler) {
+      document.removeEventListener("keydown", _uqDelEscHandler);
+      _uqDelEscHandler = null;
+    }
+  };
+  if (closeBtn) closeBtn.onclick = close;
+  if (cancelBtn) cancelBtn.onclick = close;
+  modal.onclick = (e) => { if (e.target === modal) close(); };
+  if (_uqDelEscHandler) document.removeEventListener("keydown", _uqDelEscHandler);
+  _uqDelEscHandler = (e) => { if (e.key === "Escape") close(); };
+  document.addEventListener("keydown", _uqDelEscHandler);
+
+  const runDelete = async (deleteFiles) => {
+    recBtn.disabled = true;
+    filesBtn.disabled = true;
+    if (deleteFiles) filesBtn.textContent = "删除中…";
+    else recBtn.textContent = "删除中…";
+    try {
+      const res = await api(`${apiBase}/tasks/${task.task_id}?delete_files=${deleteFiles ? "true" : "false"}`, {
+        method: "DELETE",
+      });
+      _uqSourcesCache.delete(task.task_id);
+      if (deleteFiles) {
+        if (res && res.deleted_files) {
+          toast("已删除记录及对应文件夹");
+        } else if (res && res.file_note === "not_found") {
+          toast("已删除记录（对应文件夹已不存在）");
+        } else if (res && res.file_note && res.file_note !== "no_path") {
+          toast(`已删除记录，文件夹未删：${res.file_note}`);
+        } else {
+          toast("已删除任务记录");
+        }
+      } else {
+        toast("已删除任务记录（保留本地文件）");
+      }
+      close();
+      uqLoad();
+    } catch (e) {
+      toast("删除失败，请稍后再试");
+      recBtn.disabled = false;
+      filesBtn.disabled = false;
+      recBtn.textContent = "仅删除记录";
+      filesBtn.textContent = "删除记录并删文件夹";
+    }
+  };
+
+  recBtn.onclick = () => runDelete(false);
+  filesBtn.onclick = () => runDelete(true);
+  modal.classList.remove("hidden");
 }
 
 let _uqSrcEscHandler = null;

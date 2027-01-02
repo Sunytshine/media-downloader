@@ -1,12 +1,14 @@
 """通用下载测试引擎 API 路由。"""
 from __future__ import annotations
 
+import shutil
+from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from app.core.config import GENERIC_DOWNLOAD_DIR
+from app.core.config import DOWNLOAD_ROOT, GENERIC_DOWNLOAD_DIR
 
 from . import service as svc
 
@@ -59,9 +61,45 @@ async def cancel_task(tid: int) -> dict[str, Any]:
 
 
 @router.delete("/tasks/{tid}")
-async def remove_task(tid: int) -> dict[str, Any]:
+async def remove_task(tid: int, delete_files: bool = Query(False)) -> dict[str, Any]:
+    task = svc.get_task(tid)
+    if task and str(task.get("status") or "") in ("queued", "downloading"):
+        manager.cancel(tid)
     svc.delete_task(tid)
-    return {"ok": True}
+    deleted_files = False
+    deleted_path = ""
+    file_note = ""
+    if delete_files and task:
+        raw = str(task.get("file_path") or "").strip()
+        if raw:
+            try:
+                target = Path(raw).resolve()
+                allowed_roots = (GENERIC_DOWNLOAD_DIR.resolve(), DOWNLOAD_ROOT.resolve())
+                in_root = any(target != r and r in target.parents for r in allowed_roots)
+                if not in_root:
+                    file_note = "outside_root"
+                elif not target.exists():
+                    file_note = "not_found"
+                elif target.is_dir():
+                    shutil.rmtree(target)
+                    deleted_files = True
+                    deleted_path = str(target)
+                    file_note = "ok"
+                else:
+                    target.unlink(missing_ok=True)
+                    deleted_files = True
+                    deleted_path = str(target)
+                    file_note = "ok"
+            except OSError as exc:
+                file_note = f"os_error:{exc}"
+        else:
+            file_note = "no_path"
+    return {
+        "ok": True,
+        "deleted_files": deleted_files,
+        "deleted_path": deleted_path,
+        "file_note": file_note,
+    }
 
 
 def startup() -> None:

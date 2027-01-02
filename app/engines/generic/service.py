@@ -151,6 +151,16 @@ def update_task(tid: int, **fields: Any) -> None:
             conn.close()
 
 
+def get_task(tid: int) -> dict[str, Any] | None:
+    with _LOCK:
+        conn = _connect()
+        try:
+            row = conn.execute("SELECT * FROM generic_tasks WHERE id=?", (tid,)).fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+
 def delete_task(tid: int) -> None:
     with _LOCK:
         conn = _connect()

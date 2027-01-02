@@ -17,6 +17,7 @@ from .config import DOWNLOAD_DIR, load_settings, save_settings
 from .db import (
     clear_finished_tasks,
     clear_queued_tasks,
+    delete_downloaded_record,
     delete_task,
     enqueue_task,
     get_active_keys,
@@ -35,7 +36,14 @@ from .db import (
     update_latest_ep_count,
     update_task,
 )
-from .downloader import DownloadManager, create_search_hardlink, extract_search_keyword, is_from_search, sanitize_name
+from .downloader import (
+    DownloadManager,
+    create_search_hardlink,
+    delete_task_media,
+    extract_search_keyword,
+    is_from_search,
+    sanitize_name,
+)
 
 router = APIRouter(prefix="/api/engines/happy_capy", tags=["happy_capy"])
 dl_manager = DownloadManager()
@@ -1535,9 +1543,37 @@ async def cancel_task(task_id: int) -> dict[str, Any]:
 
 
 @router.delete("/tasks/{task_id}")
-async def remove_task(task_id: int) -> dict[str, Any]:
+async def remove_task(
+    task_id: int,
+    delete_files: bool = Query(False, description="是否同时删除对应本地文件/文件夹"),
+) -> dict[str, Any]:
+    task = get_task(task_id)
+    if task and str(task.get("status") or "") in ("queued", "resolving", "downloading"):
+        dl_manager.cancel_task(task_id)
     delete_task(task_id)
-    return {"ok": True}
+    _SOURCES_CACHE.pop(task_id, None)
+    deleted_files = False
+    deleted_path = ""
+    file_note = ""
+    if delete_files and task:
+        delete_downloaded_record(
+            str(task.get("provider_id") or ""),
+            str(task.get("item_id") or ""),
+        )
+        fp = str(task.get("file_path") or "").strip()
+        if fp:
+            res = await run_in_threadpool(delete_task_media, fp)
+            deleted_files = bool(res.get("deleted"))
+            deleted_path = str(res.get("path") or "")
+            file_note = str(res.get("reason") or "")
+        else:
+            file_note = "no_path"
+    return {
+        "ok": True,
+        "deleted_files": deleted_files,
+        "deleted_path": deleted_path,
+        "file_note": file_note,
+    }
 
 
 class BatchScanRequest(BaseModel):
