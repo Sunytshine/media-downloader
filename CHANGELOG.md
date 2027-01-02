@@ -2,6 +2,10 @@
 
 本仓库为 [blusky0/media-downloader](https://github.com/blusky0/media-downloader) 的 fork，镜像由 GitHub Actions 自动构建并推送到 `ghcr.io/sunytshine/media-downloader`（`latest` + 短 SHA 标签，linux/amd64、linux/arm64）。
 
+## v2.16（2027-01-02，fork）
+
+- 统一下载队列中失败/已取消的 Happy Capy 与通用下载任务新增「重试」按钮，点击后重新入队（Happy Capy 重试自动跳过已下载集，只补缺集）。
+
 ## v2.15（2026-12-29，fork）
 
 - Happy Capy 剧集改用 Emby 标准多集命名 `<剧名> - S01E001-E007.mp4`（单集 `S01E008`），新增 `naming.py` 统一生成/解析，兼容旧 `E001-E007` 命名；合并保留单集自动改名。

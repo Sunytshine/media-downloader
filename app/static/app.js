@@ -1724,6 +1724,28 @@ async function uqLoad() {
         badgeWrap.appendChild(pb);
       }
     }
+    const retryApi = { happy_capy: HC_API, generic: GEN_API }[t.engine_id];
+    if (retryApi && (t.status === "failed" || t.status === "canceled")) {
+      const badgeWrap = card.querySelector(".row-between > div:last-child");
+      if (badgeWrap) {
+        const rb = document.createElement("button");
+        rb.type = "button";
+        rb.className = "btn btn-secondary btn-sm";
+        rb.style.padding = "3px 9px";
+        rb.textContent = "重试";
+        rb.onclick = async () => {
+          rb.disabled = true;
+          try {
+            await api(`${retryApi}/tasks/${t.task_id}/retry`, { method: "POST" });
+            toast("已重新加入队列");
+          } catch (e) {
+            toast("重试失败，请稍后再试");
+          }
+          uqLoad();
+        };
+        badgeWrap.appendChild(rb);
+      }
+    }
     box.appendChild(card);
   }
 }
