@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0e1219" />
   <title>MediaDownloader · 媒体下载中心</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=20261225" />
-  <link rel="stylesheet" href="/static/style.css?v=2.06" />
+  <link rel="stylesheet" href="/static/style.css?v=2.19" />
 </head>
 <body>
   <header class="topbar">
@@ -1513,7 +1513,7 @@
 
   <div id="toast" class="toast hidden"></div>
   <script src="/static/hls.min.js?v=1.5.18"></script>
-  <script src="/static/app.js?v=2.10"></script>
+  <script src="/static/app.js?v=2.19"></script>
 <div id="hcSnapModal" class="modal hidden">
   <div class="modal-card" style="max-width:680px;width:94vw;">
     <div class="modal-head">
@@ -1526,6 +1526,25 @@
         <button id="hcSnapClearAllBtn" class="btn btn-ghost" style="padding:3px 10px;font-size:12px;color:#f87171;">清空全部</button>
       </div>
       <div id="hcSnapList" style="display:flex;flex-direction:column;gap:8px;max-height:58vh;overflow:auto;"></div>
+    </div>
+  </div>
+</div>
+
+<div id="uqSourcesModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-card uq-src-modal-card">
+    <div class="modal-head">
+      <div class="uq-src-head-title">
+        <strong id="uqSrcModalTitle">换源重试</strong>
+        <span id="uqSrcModalSub" class="muted" style="font-size:12px;"></span>
+      </div>
+      <div class="row-gap" style="gap:6px;flex-shrink:0;">
+        <button id="uqSrcRefreshBtn" type="button" class="btn btn-secondary btn-sm">刷新源</button>
+        <button id="uqSrcCloseBtn" type="button" class="btn btn-ghost btn-sm">关闭</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <div id="uqSrcFilters" class="hcp-chip-bar" style="margin-bottom:10px;"></div>
+      <div id="uqSrcList" class="uq-src-list"></div>
     </div>
   </div>
 </div>

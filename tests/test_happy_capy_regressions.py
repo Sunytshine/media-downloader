@@ -173,6 +173,58 @@ class RetrySourceTest(unittest.TestCase):
         self.assertTrue(captured["merge_enabled"])
         self.assertTrue(captured["force"])
 
+    def test_task_sources_includes_poster_and_description(self) -> None:
+        import importlib
+        hc_router = importlib.import_module("app.engines.happy_capy.router")
+
+        hc_router._SOURCES_CACHE.clear()
+        old_task = {
+            "id": 25,
+            "provider_id": "hongguo",
+            "provider_title": "红果短剧",
+            "item_id": "orig-1",
+            "title": "以前我是骗子，但现在叫我厨神",
+        }
+        providers = [
+            {"id": "hongguo", "title": "红果短剧"},
+            {"id": "douyin-duanju", "title": "抖音短剧"},
+        ]
+
+        async def fake_search_one(pid, ptitle, q, page=1, timeout=12.0, proxy_url=None):
+            if pid == "douyin-duanju":
+                return {
+                    "items": [
+                        {
+                            "item_id": "dy-1",
+                            "title": "以前我是骗子，但现在叫我厨神",
+                            "remark": "全79集",
+                            "description": "男主靠厨艺逆袭的故事",
+                            "poster_url": "https://img.example.com/cover.jpg",
+                            "category_title": "搜索",
+                        }
+                    ]
+                }
+            return {"items": []}
+
+        with patch.object(hc_router, "get_task", return_value=old_task), patch.object(
+            hc_router, "load_providers", return_value=providers
+        ), patch.object(
+            hc_router, "load_settings", return_value={"widgets_url": "http://192.168.0.200:8788/widgets.json", "proxy_url": ""}
+        ), patch.object(
+            hc_router, "get_provider_proxy", return_value=False
+        ), patch.object(
+            hc_router.HappyCapyClient, "search_one", side_effect=fake_search_one
+        ):
+            res = asyncio.run(hc_router.task_sources(25, refresh=True))
+
+        self.assertEqual(len(res["candidates"]), 1)
+        cand = res["candidates"][0]
+        self.assertEqual(cand["provider_title"], "抖音短剧")
+        self.assertEqual(cand["title"], "以前我是骗子，但现在叫我厨神")
+        self.assertEqual(cand["poster_url"], "https://img.example.com/cover.jpg")
+        self.assertEqual(cand["description"], "男主靠厨艺逆袭的故事")
+        self.assertEqual(cand["remark"], "全79集")
+
 
 if __name__ == "__main__":
     unittest.main()

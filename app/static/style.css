@@ -788,3 +788,117 @@ input:focus, select:focus, textarea:focus {
   .hcp-ep-grid { grid-template-columns: repeat(auto-fill, minmax(60px, 1fr)); max-height: 220px; }
 }
 
+/* 换源 / 刷新源 图文弹窗 */
+.uq-src-modal-card {
+  width: min(760px, 94vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+}
+.uq-src-modal-card .modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.uq-src-head-title {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.uq-src-head-title strong {
+  font-size: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.uq-src-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 62vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.uq-src-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  background: rgba(15, 23, 42, .55);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  transition: border-color .15s ease, background .15s ease;
+}
+.uq-src-card:hover {
+  border-color: rgba(59, 130, 246, .55);
+  background: rgba(30, 41, 59, .55);
+}
+.uq-src-cover {
+  width: 56px;
+  height: 76px;
+  flex-shrink: 0;
+  border-radius: 7px;
+  overflow: hidden;
+  background: rgba(30, 41, 59, .85);
+  border: 1px solid rgba(148, 163, 184, .18);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 11px;
+}
+.uq-src-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.uq-src-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.uq-src-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.uq-src-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  word-break: break-word;
+}
+.uq-src-remark {
+  background: rgba(148, 163, 184, .16);
+  color: #cbd5e1;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 11px;
+}
+.uq-src-desc {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.uq-src-action {
+  flex-shrink: 0;
+}
+@media (max-width: 600px) {
+  .uq-src-card { align-items: flex-start; gap: 10px; padding: 9px; }
+  .uq-src-cover { width: 48px; height: 66px; }
+  .uq-src-action { align-self: center; }
+}
+

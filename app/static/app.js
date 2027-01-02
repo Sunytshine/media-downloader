@@ -1751,72 +1751,206 @@ async function uqLoad() {
           sb.type = "button";
           sb.className = "btn btn-secondary btn-sm";
           sb.style.padding = "3px 9px";
-          sb.textContent = "刷新源";
-          const loadSources = async (forceRefresh) => {
-            if (!forceRefresh && _uqSourcesCache.has(t.task_id)) {
-              renderSources(_uqSourcesCache.get(t.task_id));
-              return;
-            }
-            sb.disabled = true;
-            sb.textContent = "找源中…";
-            try {
-              const d = await api(`${HC_API}/tasks/${t.task_id}/sources${forceRefresh ? "?refresh=1" : ""}`);
-              _uqSourcesCache.set(t.task_id, d.candidates || []);
-              renderSources(d.candidates || []);
-            } catch (e) {
-              if (forceRefresh) toast("找源失败，请稍后再试");
-            }
-            sb.disabled = false;
-            sb.textContent = "刷新源";
-          };
-          const renderSources = (candidates) => {
-              const d = { candidates };
-              card.querySelectorAll(".uq-source-list").forEach((el) => el.remove());
-              const list = document.createElement("div");
-              list.className = "uq-source-list";
-              list.style.marginTop = "8px";
-              if (!d.candidates || !d.candidates.length) {
-                list.innerHTML = `<div class="muted">其他组件里没搜到同名条目</div>`;
-              } else {
-                for (const c of d.candidates) {
-                  const row = document.createElement("div");
-                  row.className = "row-between";
-                  row.style.padding = "4px 0";
-                  row.innerHTML = `<span><span class="tag-mini tag-proxy" style="margin:0 6px 0 0">${esc(c.provider_title)}</span>${esc(c.title)} <span class="muted">${esc(c.remark || "")}</span></span>`;
-                  const useBtn = document.createElement("button");
-                  useBtn.type = "button";
-                  useBtn.className = "btn btn-primary btn-sm";
-                  useBtn.style.padding = "3px 9px";
-                  useBtn.textContent = "用这个源重试";
-                  useBtn.onclick = async () => {
-                    useBtn.disabled = true;
-                    try {
-                      await api(`${HC_API}/tasks/${t.task_id}/retry_source`, {
-                        method: "POST",
-                        body: JSON.stringify(c),
-                      });
-                      _uqSourcesCache.delete(t.task_id);
-                      toast(`已换到「${c.provider_title}」重新加入队列`);
-                    } catch (e) {
-                      toast("换源失败，请稍后再试");
-                    }
-                    uqLoad();
-                  };
-                  row.appendChild(useBtn);
-                  list.appendChild(row);
-                }
-              }
-              card.appendChild(list);
-          };
-          sb.onclick = () => loadSources(true);
+          const cached = _uqSourcesCache.get(t.task_id);
+          sb.textContent = cached ? `换源 (${cached.length})` : "换源";
+          sb.onclick = () => uqOpenSourcesModal(t, false);
           badgeWrap.appendChild(sb);
-          // 打开队列就自动刷新其他源，不用先点按钮
-          loadSources(false);
         }
       }
     }
     box.appendChild(card);
   }
+}
+
+let _uqSrcEscHandler = null;
+
+async function uqOpenSourcesModal(task, forceRefresh = false) {
+  const modal = $("uqSourcesModal");
+  const titleEl = $("uqSrcModalTitle");
+  const subEl = $("uqSrcModalSub");
+  const filtersEl = $("uqSrcFilters");
+  const listEl = $("uqSrcList");
+  const refreshBtn = $("uqSrcRefreshBtn");
+  const closeBtn = $("uqSrcCloseBtn");
+  if (!modal || !listEl) return;
+
+  const cleanTitle = String(task.title || "").replace(/^\[[^\]]+\]\s*/, "");
+  if (titleEl) titleEl.textContent = `换源重试 · ${cleanTitle}`;
+  if (subEl) subEl.textContent = "正在搜索其他组件同名条目…";
+  if (filtersEl) filtersEl.innerHTML = "";
+  listEl.innerHTML = `<div class="muted" style="padding:20px 0;text-align:center;">正在从各组件搜源，请稍候…</div>`;
+  modal.classList.remove("hidden");
+
+  const close = () => {
+    modal.classList.add("hidden");
+    if (_uqSrcEscHandler) {
+      document.removeEventListener("keydown", _uqSrcEscHandler);
+      _uqSrcEscHandler = null;
+    }
+  };
+  if (closeBtn) closeBtn.onclick = close;
+  modal.onclick = (e) => { if (e.target === modal) close(); };
+  if (_uqSrcEscHandler) document.removeEventListener("keydown", _uqSrcEscHandler);
+  _uqSrcEscHandler = (e) => { if (e.key === "Escape") close(); };
+  document.addEventListener("keydown", _uqSrcEscHandler);
+
+  let activeProvider = "ALL";
+  let currentCandidates = [];
+
+  const renderList = () => {
+    listEl.innerHTML = "";
+    const filtered = activeProvider === "ALL"
+      ? currentCandidates
+      : currentCandidates.filter((c) => c.provider_id === activeProvider);
+
+    if (!filtered.length) {
+      listEl.innerHTML = `<div class="muted" style="padding:24px 0;text-align:center;">未找到匹配的候选源，可点击右上角「刷新源」重试</div>`;
+      return;
+    }
+
+    for (const c of filtered) {
+      const card = document.createElement("div");
+      card.className = "uq-src-card";
+
+      const cover = document.createElement("div");
+      cover.className = "uq-src-cover";
+      if (c.poster_url) {
+        const img = document.createElement("img");
+        img.loading = "lazy";
+        img.referrerPolicy = "no-referrer";
+        img.alt = c.title || "";
+        const isHeic = /\.heic(\?|$)|\.heif(\?|$)/i.test(c.poster_url);
+        if (isHeic) {
+          img.dataset.proxied = "1";
+          img.src = `${HC_API}/cover?pid=${encodeURIComponent(c.provider_id || "")}&url=${encodeURIComponent(c.poster_url)}`;
+        } else {
+          img.src = c.poster_url;
+        }
+        img.onerror = () => {
+          if (!img.dataset.proxied) {
+            img.dataset.proxied = "1";
+            img.src = `${HC_API}/cover?pid=${encodeURIComponent(c.provider_id || "")}&url=${encodeURIComponent(c.poster_url)}`;
+          } else {
+            cover.innerHTML = `<span>无图</span>`;
+          }
+        };
+        cover.appendChild(img);
+      } else {
+        cover.innerHTML = `<span>无图</span>`;
+      }
+
+      const info = document.createElement("div");
+      info.className = "uq-src-info";
+      const remarkHtml = c.remark ? `<span class="uq-src-remark">${esc(c.remark)}</span>` : "";
+      const descText = (c.description || "").trim();
+      info.innerHTML = `
+        <div class="uq-src-title-row">
+          <span class="tag-mini tag-proxy" style="margin:0;">${esc(c.provider_title || c.provider_id)}</span>
+          <span class="uq-src-title">${esc(c.title || "")}</span>
+          ${remarkHtml}
+        </div>
+        ${descText ? `<div class="uq-src-desc" title="${esc(descText)}">${esc(descText)}</div>` : `<div class="uq-src-desc muted">暂无简介</div>`}
+      `;
+
+      const actWrap = document.createElement("div");
+      actWrap.className = "uq-src-action";
+      const useBtn = document.createElement("button");
+      useBtn.type = "button";
+      useBtn.className = "btn btn-primary btn-sm";
+      useBtn.textContent = "用这个源重试";
+      useBtn.onclick = async () => {
+        useBtn.disabled = true;
+        useBtn.textContent = "入队中…";
+        try {
+          await api(`${HC_API}/tasks/${task.task_id}/retry_source`, {
+            method: "POST",
+            body: JSON.stringify(c),
+          });
+          _uqSourcesCache.delete(task.task_id);
+          toast(`已换到「${c.provider_title}」重新加入队列`);
+          close();
+          uqLoad();
+        } catch (e) {
+          toast("换源失败，请稍后再试");
+          useBtn.disabled = false;
+          useBtn.textContent = "用这个源重试";
+        }
+      };
+      actWrap.appendChild(useBtn);
+
+      card.appendChild(cover);
+      card.appendChild(info);
+      card.appendChild(actWrap);
+      listEl.appendChild(card);
+    }
+  };
+
+  const renderFilters = () => {
+    if (!filtersEl) return;
+    filtersEl.innerHTML = "";
+    if (!currentCandidates.length) return;
+    const counts = new Map();
+    const titles = new Map();
+    for (const c of currentCandidates) {
+      counts.set(c.provider_id, (counts.get(c.provider_id) || 0) + 1);
+      titles.set(c.provider_id, c.provider_title || c.provider_id);
+    }
+    const entries = [["ALL", `全部 (${currentCandidates.length})`]];
+    for (const [pid, cnt] of counts.entries()) {
+      entries.push([pid, `${titles.get(pid)} (${cnt})`]);
+    }
+    for (const [val, label] of entries) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "hcp-chip" + (activeProvider === val ? " active" : "");
+      chip.textContent = label;
+      chip.onclick = () => {
+        activeProvider = val;
+        renderFilters();
+        renderList();
+      };
+      filtersEl.appendChild(chip);
+    }
+  };
+
+  const load = async (force) => {
+    if (!force && _uqSourcesCache.has(task.task_id)) {
+      currentCandidates = _uqSourcesCache.get(task.task_id) || [];
+      activeProvider = "ALL";
+      if (subEl) subEl.textContent = `找到 ${currentCandidates.length} 个候选源（缓存）`;
+      renderFilters();
+      renderList();
+      return;
+    }
+    if (refreshBtn) {
+      refreshBtn.disabled = true;
+      refreshBtn.textContent = "刷新中…";
+    }
+    if (subEl) subEl.textContent = "正在搜索各组件候选源…";
+    listEl.innerHTML = `<div class="muted" style="padding:20px 0;text-align:center;">正在从各组件搜源，请稍候…</div>`;
+    try {
+      const res = await api(`${HC_API}/tasks/${task.task_id}/sources${force ? "?refresh=1" : ""}`);
+      currentCandidates = res.candidates || [];
+      _uqSourcesCache.set(task.task_id, currentCandidates);
+      activeProvider = "ALL";
+      const curSrc = res.current_provider_title ? `原源：${res.current_provider_title} · ` : "";
+      if (subEl) subEl.textContent = `${curSrc}找到 ${currentCandidates.length} 个候选源${res.cached ? "（缓存）" : ""}`;
+      renderFilters();
+      renderList();
+    } catch (e) {
+      if (subEl) subEl.textContent = "搜源失败";
+      listEl.innerHTML = `<div class="task-err" style="padding:16px 0;text-align:center;">搜源失败：${esc(e.message || "请稍后再试")}</div>`;
+      if (force) toast("刷新源失败，请稍后再试");
+    } finally {
+      if (refreshBtn) {
+        refreshBtn.disabled = false;
+        refreshBtn.textContent = "刷新源";
+      }
+    }
+  };
+
+  if (refreshBtn) refreshBtn.onclick = () => load(true);
+  await load(forceRefresh);
 }
 
 // ---------- Settings & Health ----------

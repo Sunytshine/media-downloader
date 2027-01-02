@@ -2,6 +2,12 @@
 
 本仓库为 [blusky0/media-downloader](https://github.com/blusky0/media-downloader) 的 fork，镜像由 GitHub Actions 自动构建并推送到 `ghcr.io/sunytshine/media-downloader`（`latest` + 短 SHA 标签，linux/amd64、linux/arm64）。
 
+## v2.19（2027-01-02，fork）
+
+- 统一下载队列「换源 / 刷新源」改为独立图文弹窗（`#uqSourcesModal`），不再把长串纯文字候选堆在任务卡片里。
+- 弹窗内每个候选源展示封面图（自动走封面代理兜底）、组件来源标签、剧名、集数/备注、两行简介以及「用这个源重试」按钮，并支持按来源筛选与手动点击「刷新源」强制重搜。
+- `/api/engines/happy_capy/tasks/{id}/sources` 补充返回 `description` 简介字段，便于区分同名不同版本的剧集。
+
 ## v2.18（2027-01-02，fork）
 
 - 统一下载队列打开时自动刷新失败/已取消任务的其他源候选并直接展示，不用先点「换源」；按钮改为「刷新源」强制重新搜索。候选结果前后端双层缓存（后端 10 分钟），队列轮询不重复搜索。
